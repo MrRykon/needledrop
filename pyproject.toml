@@ -50,16 +50,24 @@ dependencies = [
     "datastar-py>=1.0.0,<2",
     "jinja2>=3.1.5",
     "python-multipart>=0.0.20",
+    "imageio-ffmpeg>=0.5.1",
+]
+
+[project.optional-dependencies]
+desktop = [
+    "pywebview>=5.3",
+    "pyinstaller>=6.11.1",
 ]
 
 [project.urls]
 Homepage = "https://github.com/spotDL/spotify-downloader/"
-Repository = "https://github.com/spotDL/spotify-downloader.git"
+Repository = "https://github.com/spotdl/spotify-downloader.git"
 Documentation = "https://spotdl.rtfd.io/en/latest/"
 
 [project.scripts]
 spotdl = "spotdl:console_entry_point"
 needledrop = "needledrop.__main__:main"
+needledrop-app = "needledrop.desktop:main"
 
 [dependency-groups]
 dev = [

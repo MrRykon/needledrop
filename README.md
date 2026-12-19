@@ -2,46 +2,77 @@
 
 <img src="docs/assets/needledrop-banner.jpg" alt="NeedleDrop — Lossless Spotify & YouTube Downloads" width="100%">
 
+<br><br>
+
+<img src="docs/assets/needledrop-icon.png" alt="NeedleDrop App Icon" width="76">
+
 # NeedleDrop
 
 **Drop a Spotify or YouTube link. Keep every bit and every tag.**
 
-*A calm, open-source, studio-grade web interface for downloading music from Spotify and YouTube without losing audio quality or metadata — powered by [spotDL](https://github.com/spotdl/spotify-downloader).*
+*An open-source, standalone desktop & web app for downloading music from Spotify and YouTube without losing audio quality or metadata — with **FFmpeg, spotDL, yt-dlp, and Mutagen bundled right inside**.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-d4461d?style=flat-square)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-181715?style=flat-square&logo=python&logoColor=f2efe8)](pyproject.toml)
 [![Built on spotDL](https://img.shields.io/badge/Engine-spotDL%20v4-167c3d?style=flat-square&logo=spotify&logoColor=white)](https://github.com/spotdl/spotify-downloader)
-[![Audio: Lossless](https://img.shields.io/badge/Audio-FLAC%20%7C%20WAV%20%7C%20OPUS-d4461d?style=flat-square)](#supported-formats)
+[![FFmpeg Bundled](https://img.shields.io/badge/FFmpeg-Bundled-d4461d?style=flat-square)](#download-desktop-app)
 [![Metadata: Mutagen](https://img.shields.io/badge/Tags-Cover%20Art%20%2B%20Lyrics%20%2B%20ISRC-181715?style=flat-square)](#metadata-preservation-matrix)
 
-[Quick Start](#quick-start) · [Pipeline](#how-it-works) · [Formats](#supported-formats) · [UI Showcase](#interface-showcase) · [Credits](#credits--upstream)
+[Download App](#download-desktop-app) · [App Showcase](#app-showcase) · [Features](#features) · [How It Works](#how-it-works) · [Build from Source](#build-or-run-from-source) · [Credits](#credits--upstream)
 
 </div>
 
 ---
 
-## Why NeedleDrop?
+## Download Desktop App
 
-Most web downloaders bury your music in pop-ups, crush audio to muddy 128 kbps streams, and strip away album art, track numbers, and lyrics. CLI tools like **spotDL** solve the quality problem brilliantly — yet not everyone wants to memorize flags in a terminal.
+No Python install. No terminal commands. No hunting down FFmpeg. **Everything is packaged inside the installer** so you can download, install, and launch NeedleDrop like a real desktop app.
 
-**NeedleDrop** bridges that gap:
+| Platform | Installer | Bundled Prerequisites |
+| :--- | :--- | :--- |
+| **Windows (x64)** | [NeedleDrop-Setup-Windows-x64.exe](https://github.com/MrRykon/needledrop/releases/latest) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, Desktop shortcut |
+| **macOS** | [NeedleDrop-macOS.dmg](https://github.com/MrRykon/needledrop/releases/latest) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, `.app` bundle |
+| **Linux (x64)** | [NeedleDrop-Linux-x64](https://github.com/MrRykon/needledrop/releases/latest) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, `.desktop` entry |
 
-- **One universal drop bar** — Paste any Spotify track, album, playlist, artist link, YouTube / YouTube Music URL, or plain song title.
-- **Zero-loss metadata editing before you download** — Inspect cover art, title, artist, album, year, track number, genre, ISRC, and lyrics availability, and tweak any tag inline (handy for messy YouTube titles).
-- **Lossless-first output** — Convert cleanly through **FFmpeg** to `FLAC`, uncompressed `WAV`, transparent `OPUS`, `M4A (AAC)`, or `320 kbps MP3`.
-- **Full container tagging via Mutagen** — High-resolution album art, Vorbis/ID3v2.4/MP4 tags, ISRC codes, and synchronized lyrics written straight into the file header.
-- **Local-first & tracker-free** — Zero ads, zero accounts, zero external tracking. Runs on your machine in seconds with a clean FastAPI + Vanilla Web UI (no Node build step required).
-- **Native light & dark studio themes** — Follows your system preference automatically with a 3-state override (`System` / `Light` / `Dark`) in Settings.
+> Push a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or trigger the **Release Desktop App** GitHub Action to build all three installers automatically in CI.
 
 ---
 
-## Interface Showcase
+## App Showcase
 
-> *Warm hi-fi editorial aesthetic: matte obsidian & alabaster surfaces, signal vermilion accents, live source detection, zero clutter.*
+### Branded Launch Loading Screen
+*Matte obsidian startup canvas with animated spinning vinyl grooves, vermilion stylus needle-drop, and live prerequisite verification.*
 
 <div align="center">
-  <img src="docs/assets/needledrop-ui.png" alt="NeedleDrop Web UI — Metadata Inspector and Universal Drop Bar" width="100%">
+  <img src="docs/assets/needledrop-splash.png" alt="NeedleDrop Branded Loading Screen" width="90%">
 </div>
+
+### First-Run Installation & Setup Wizard
+*Checks all bundled components automatically, lets you pick lossless audio format, Music Library folder, `.lrc` lyrics export, and light/dark theme.*
+
+<div align="center">
+  <img src="docs/assets/needledrop-setup.png" alt="NeedleDrop First-Run Setup Wizard" width="90%">
+</div>
+
+### Main Studio Workspace
+*Universal single & batch drop bar, metadata inspector, inline tag editor, synced lyrics preview, and Library & History view.*
+
+<div align="center">
+  <img src="docs/assets/needledrop-ui.png" alt="NeedleDrop Web and Desktop UI" width="100%">
+</div>
+
+---
+
+## Features
+
+- **Real Desktop App Window** — Built on `pywebview` with native OS folder picker, file manager reveal, custom vinyl-and-vermilion icon, and zero console window.
+- **Zero-Setup Bundled Prerequisites** — Ships with `imageio-ffmpeg` (plus automatic system FFmpeg detection), `spotDL`, `yt-dlp`, `Mutagen`, and `syncedlyrics`.
+- **Branded Loading Screen & Setup Wizard** — Smooth animated startup sequence and 3-step first-run onboarding verifying every component live.
+- **Single Link & Batch Paste Mode** — Drop a single Spotify/YouTube link or paste dozens of URLs at once (one per line) to queue them together.
+- **Zero-Loss Metadata Tagging** — Inspect and edit Title, Artist, Album, Year, Track #, and Genre inline before `Mutagen` writes cover art, `ISRC`, and tags into the file header.
+- **Synced Lyrics Preview & Sidecar `.lrc`** — Preview synchronized lyrics right inside the Metadata Inspector and optionally export `.lrc` files beside each track.
+- **Library & History + Audio Mini-Player** — Keep a persistent history of downloaded tracks with a docked audio preview player and one-click folder access.
+- **Adaptive Light & Dark Studio Themes** — Honors OS preference automatically with a 3-state override (`System` / `Light` / `Dark`) and `Ctrl/Cmd + ,` shortcut.
 
 ---
 
@@ -49,29 +80,15 @@ Most web downloaders bury your music in pop-ups, crush audio to muddy 128 kbps s
 
 ```mermaid
 flowchart LR
-    A["Spotify or YouTube Link"] --> B["NeedleDrop Web UI"]
+    A["Spotify or YouTube Link(s)"] --> B["NeedleDrop Desktop App"]
     B --> C{"Source Classifier"}
     C -->|Spotify URL / URI| D["spotDL Metadata Engine"]
     C -->|YouTube / Search| E["yt-dlp Extractor"]
-    D --> F["FFmpeg Transcode"]
+    D --> F["Bundled FFmpeg Transcode"]
     E --> F
     F --> G["Mutagen Tagger<br/>(Art · Tags · ISRC · Lyrics)"]
-    G --> H["FLAC / WAV / OPUS / M4A / MP3"]
+    G --> H["FLAC / WAV / OPUS / M4A / MP3<br/>+ Library & Mini-Player"]
 ```
-
-1. **Source Match** — NeedleDrop classifies your link instantaneously in the browser and server, fetching normalized metadata from `spotDL` (for Spotify tracks, albums, playlists, and artists) or `yt-dlp` (for YouTube, YouTube Music, and search phrases).
-2. **Lossless Conversion** — Audio is extracted from the highest-quality stream and transcoded cleanly via `FFmpeg`. Multi-track albums and playlists are packaged into a single `.zip` archive.
-3. **Full Tagging** — `Mutagen` embeds front cover art, artist/album/title/year/track/genre metadata, `ISRC` identifiers, and synchronized lyrics into every file before handing it back to your browser.
-
----
-
-## Supported Sources
-
-| Source | Tracks | Albums | Playlists | Artists | Search |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Spotify** (`open.spotify.com`, `spotify:...`) | ✅ | ✅ | ✅ | ✅ | — |
-| **YouTube** (`youtube.com`, `youtu.be`, Shorts) | ✅ | — | ✅ | — | ✅ |
-| **YouTube Music** (`music.youtube.com`) | ✅ | — | ✅ | — | ✅ |
 
 ---
 
@@ -89,8 +106,6 @@ flowchart LR
 
 ## Metadata Preservation Matrix
 
-Every format receives full tag embedding via `mutagen`:
-
 | Metadata Field | FLAC (Vorbis) | MP3 (ID3v2.4) | M4A (MP4 Atoms) | OPUS (Vorbis) | WAV (ID3v2.4) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Title** | `title` | `TIT2` | `©nam` | `title` | `TIT2` |
@@ -105,83 +120,41 @@ Every format receives full tag embedding via `mutagen`:
 
 ---
 
-## Quick Start
-
-### Prerequisites
-
-- **Python 3.11+**
-- **FFmpeg** installed and available on your `PATH` (for lossless conversion & transcoding)
-  - macOS: `brew install ffmpeg`
-  - Ubuntu / Debian: `sudo apt install ffmpeg`
-  - Windows: `winget install Gyan.FFmpeg`
-
-### 1. Clone & Install
+## Build or Run from Source
 
 ```bash
 git clone https://github.com/MrRykon/needledrop.git
 cd needledrop
 
-# Recommended with uv
 uv venv
-source .venv/bin/activate   # On Windows: .venv\Scripts\activate
-uv pip install -e .
+source .venv/bin/activate     # Windows: .venv\Scripts\activate
+uv pip install -e ".[desktop]"
 
-# Or with standard pip
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-```
+# Launch as a native desktop window
+needledrop-app
 
-### 2. Launch the NeedleDrop Web UI
-
-```bash
+# Or launch as a local web UI in your browser
 python -m needledrop --open
 ```
 
-Or bind to a custom host/port:
+### Build Platform Installers Locally
 
-```bash
-needledrop --host 0.0.0.0 --port 8080
-```
+- **Windows**: `pyinstaller --noconfirm --clean packaging/needledrop.spec` then compile `packaging/windows/needledrop.iss` with Inno Setup 6.
+- **macOS**: `./packaging/macos/build_dmg.sh`
+- **Linux**: `./packaging/linux/build_appimage.sh`
 
-Open `http://127.0.0.1:8000` in your browser. Click **Try Demo Track** at any time to explore the metadata inspector, inline tag editor, and download queue right away.
-
-### 3. Upstream `spotdl` CLI Still Works!
-
-Because NeedleDrop preserves the full `spotdl` engine underneath, you can still use the classic terminal workflow whenever you want:
-
-```bash
-spotdl download https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT --format flac
-```
-
-### 4. Docker
-
-```bash
-docker compose up --build
-```
-
----
-
-## REST & SSE API
-
-NeedleDrop's backend exposes a clean, typed FastAPI API if you want to integrate it into your own scripts or homelab:
-
-| Method | Endpoint | Description |
-| :--- | :--- | :--- |
-| `GET` | `/api/health` | Engine status, `spotDL` version, `FFmpeg` & `yt-dlp` availability |
-| `POST` | `/api/inspect` | Inspect a Spotify/YouTube link and return normalized `TrackMetadata` |
-| `POST` | `/api/download` | Queue a single or batch lossless download job |
-| `GET` | `/api/jobs/{job_id}` | Poll current `JobStatus` snapshot |
-| `GET` | `/api/jobs/{job_id}/events` | Stream live progress updates via Server-Sent Events (SSE) |
-| `GET` | `/api/files/{job_id}` | Download the finished audio file or batch `.zip` archive |
-| `GET` / `POST` | `/api/settings` | Read or persist default format, bitrate, template, and tagging options |
-
----
-
-## Running Tests
+### Run Tests
 
 ```bash
 pytest --noconftest tests/test_needledrop.py -v
+```
+
+### Upstream `spotdl` CLI
+
+The original `spotdl` CLI remains fully available:
+
+```bash
+spotdl download https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT --format flac
 ```
 
 ---
@@ -190,42 +163,29 @@ pytest --noconftest tests/test_needledrop.py -v
 
 ```text
 needledrop/
-├── needledrop/            # NeedleDrop FastAPI backend & Mutagen tagging engine
-│   ├── __init__.py
-│   ├── __main__.py        # CLI launcher (`needledrop` / `python -m needledrop`)
-│   ├── downloader.py      # URL classifier, inspector, Mutagen tagger, job manager
-│   ├── models.py          # Pydantic v2 schemas
-│   └── server.py          # REST/SSE API & static file server
-├── web/                   # Zero-build Vanilla HTML/CSS/JS studio UI
-│   ├── index.html
-│   ├── styles.css
-│   ├── app.js
-│   └── assets/demo-cover.jpg
-├── spotdl/                # Upstream spotDL engine (preserved verbatim)
-├── tests/
-│   └── test_needledrop.py # Unit & API test suite
-├── docs/assets/           # README banner & UI screenshots
-└── pyproject.toml
+├── needledrop/                 # Backend, bundled FFmpeg, desktop launcher & API
+│   ├── desktop.py              # Native pywebview app + OS folder picker bridge
+│   ├── downloader.py           # Classifier, FFmpeg resolver, Mutagen tagger & history
+│   ├── models.py               # Pydantic v2 schemas
+│   └── server.py               # FastAPI REST/SSE API & static app host
+├── web/                        # Studio UI (splash screen, setup wizard, app shell)
+├── packaging/
+│   ├── generate_brand_assets.py # 4x AA icon & installer bitmap generator
+│   ├── icons/                  # needledrop.png & multi-size needledrop.ico
+│   ├── windows/                # Inno Setup 6 installer script & branded bitmaps
+│   ├── macos/build_dmg.sh      # macOS .dmg packager
+│   ├── linux/build_appimage.sh # Linux AppImage / portable bundle packager
+│   └── needledrop.spec         # PyInstaller spec bundling all prerequisites
+├── .github/workflows/
+│   └── release-app.yml         # CI matrix publishing Windows/macOS/Linux installers
+├── spotdl/                     # Upstream spotDL engine (MIT)
+└── tests/test_needledrop.py
 ```
 
 ---
 
 ## Credits & Upstream
 
-NeedleDrop is built directly on top of the incredible **[spotDL/spotify-downloader](https://github.com/spotdl/spotify-downloader)** project (MIT License). All upstream copyright notices and the `spotdl` CLI/package remain intact.
+NeedleDrop is built directly on **[spotDL/spotify-downloader](https://github.com/spotdl/spotify-downloader)** (MIT License), alongside [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Mutagen](https://github.com/quodlibet/mutagen), [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg), [FFmpeg](https://ffmpeg.org/), [FastAPI](https://fastapi.tiangolo.com/), and [pywebview](https://pywebview.flowrl.com/).
 
-Additional open-source foundations:
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) — YouTube & YouTube Music stream extraction
-- [Mutagen](https://github.com/quodlibet/mutagen) — Cross-format lossless audio metadata tagging
-- [FFmpeg](https://ffmpeg.org/) — Universal audio conversion
-- [FastAPI](https://fastapi.tiangolo.com/) — Async REST & SSE backend
-
----
-
-## Contributing & License
-
-Contributions, bug reports, and UI polish PRs are warmly welcome! Open an issue or submit a pull request on [GitHub](https://github.com/MrRykon/needledrop).
-
-Licensed under the **MIT License** — see [LICENSE](LICENSE) for details.
-
-> *Please respect artists and copyright law in your jurisdiction. Use NeedleDrop responsibly for personal archival and content you have the right to download.*
+Licensed under the **MIT License** — see [LICENSE](LICENSE).

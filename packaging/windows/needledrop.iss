@@ -1,0 +1,50 @@
+; Inno Setup 6 Installer Script for NeedleDrop (Windows x64)
+; Bundles Python runtime, spotDL, yt-dlp, Mutagen, and FFmpeg — zero manual prerequisites.
+
+#define MyAppName "NeedleDrop"
+#define MyAppVersion "0.1.0"
+#define MyAppPublisher "MrRykon"
+#define MyAppURL "https://github.com/MrRykon/needledrop"
+#define MyAppExeName "NeedleDrop.exe"
+
+[Setup]
+AppId={{8D6B2A1E-5B9C-4E19-9F42-3C7E0B8E1A51}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}/issues
+AppUpdatesURL={#MyAppURL}/releases
+DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+AllowNoIcons=yes
+LicenseFile=..\..\LICENSE
+OutputDir=..\..\dist\installer
+OutputBaseFilename=NeedleDrop-Setup-Windows-x64
+SetupIconFile=..\icons\needledrop.ico
+WizardImageFile=wizard-sidebar.bmp
+WizardSmallImageFile=wizard-small.bmp
+WizardStyle=modern
+Compression=lzma2/ultra64
+SolidCompression=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+UninstallDisplayIcon={app}\{#MyAppExeName}
+PrivilegesRequired=lowest
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "..\..\dist\NeedleDrop\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\packaging\icons\needledrop.ico"
+Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\packaging\icons\needledrop.ico"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName} Lossless Audio Studio"; Flags: nowait postinstall skipifsilent

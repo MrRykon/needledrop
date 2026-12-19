@@ -1,8 +1,9 @@
-"""URL classification, metadata inspection, Mutagen tagging, and download manager."""
+"""URL classification, bundled FFmpeg resolution, metadata tagging, history, and download manager."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import mimetypes
 import re
@@ -11,6 +12,7 @@ import tempfile
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
@@ -39,8 +41,10 @@ from mutagen.wave import WAVE
 from needledrop.models import (
     AudioFormat,
     DownloadRequest,
+    HistoryEntry,
     InspectResponse,
     JobStatus,
+    LyricsResponse,
     SourceType,
     TrackMetadata,
 )
@@ -50,6 +54,43 @@ logger = logging.getLogger(__name__)
 _SAFE_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _SPOTIFY_URI_RE = re.compile(r"^spotify:(track|album|playlist|artist):([A-Za-z0-9]+)$")
 _SPOTIFY_PATH_RE = re.compile(r"^/(?:intl-[a-z]{2}/)?(track|album|playlist|artist)/([A-Za-z0-9]+)")
+_LRC_TIMESTAMP_RE = re.compile(r"\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]")
+
+HISTORY_FILE = Path.home() / ".needledrop" / "history.json"
+
+
+def default_library_dir() -> Path:
+    """Return the default user music folder for NeedleDrop downloads."""
+    music_dir = Path.home() / "Music" / "NeedleDrop"
+    try:
+        music_dir.mkdir(parents=True, exist_ok=True)
+        return music_dir
+    except OSError:
+        fallback = Path.home() / ".needledrop" / "downloads"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+def resolve_ffmpeg_path() -> tuple[Optional[str], str]:
+    """Locate FFmpeg executable, preferring system PATH then bundled imageio-ffmpeg.
+
+    Returns a tuple of (executable_path, source) where source is
+    'system', 'bundled', or 'missing'.
+    """
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg, "system"
+
+    try:
+        import imageio_ffmpeg
+
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+        if bundled and Path(bundled).exists():
+            return str(bundled), "bundled"
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Bundled imageio-ffmpeg unavailable: %s", exc)
+
+    return None, "missing"
 
 
 def detect_source(query: str) -> SourceType:
@@ -499,27 +540,98 @@ def _fetch_cover_bytes(cover_url: Optional[str]) -> Optional[bytes]:
 
 
 def _fetch_lyrics(meta: TrackMetadata) -> Optional[str]:
+    return fetch_lyrics_preview(
+        title=meta.title,
+        artist=meta.artists[0] if meta.artists else "",
+    ).lyrics
+
+
+def fetch_lyrics_preview(title: str, artist: str = "") -> LyricsResponse:
+    """Look up synchronized or plain lyrics using syncedlyrics."""
+    query = f"{artist} {title}".strip()
+    if not query:
+        return LyricsResponse(lyrics=None, synced=False)
     try:
         import syncedlyrics
 
-        query = f"{meta.artists[0] if meta.artists else ''} {meta.title}".strip()
-        if not query:
-            return None
-        return syncedlyrics.search(query)
+        result = syncedlyrics.search(query)
+        if not result:
+            return LyricsResponse(lyrics=None, synced=False)
+        return LyricsResponse(
+            lyrics=result,
+            synced=bool(_LRC_TIMESTAMP_RE.search(result)),
+        )
     except Exception as exc:  # noqa: BLE001
-        logger.debug("Lyrics lookup skipped for %s: %s", meta.title, exc)
-        return None
+        logger.debug("Lyrics lookup skipped for %s: %s", query, exc)
+        return LyricsResponse(lyrics=None, synced=False)
+
+
+# ---------------------------------------------------------------------------
+# Persistent Download History Store
+# ---------------------------------------------------------------------------
+
+def load_history() -> list[HistoryEntry]:
+    """Load download history entries from ~/.needledrop/history.json."""
+    if not HISTORY_FILE.exists():
+        return []
+    try:
+        raw = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            return [HistoryEntry.model_validate(item) for item in raw]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def _save_history(entries: list[HistoryEntry]) -> None:
+    try:
+        HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        HISTORY_FILE.write_text(
+            json.dumps([e.model_dump(mode="json") for e in entries[:250]], indent=2),
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        logger.warning("Could not save history: %s", exc)
+
+
+def append_history(entry: HistoryEntry) -> None:
+    """Prepend a new completed download to history."""
+    entries = load_history()
+    entries.insert(0, entry)
+    _save_history(entries)
+
+
+def delete_history_entry(entry_id: str) -> bool:
+    """Remove a single history entry by ID."""
+    entries = load_history()
+    kept = [e for e in entries if e.id != entry_id]
+    if len(kept) == len(entries):
+        return False
+    _save_history(kept)
+    return True
+
+
+def clear_history() -> None:
+    """Clear all saved download history entries."""
+    _save_history([])
 
 
 class DownloadManager:
     """Manages asynchronous background audio download and tagging jobs."""
 
     def __init__(self, base_dir: Optional[Path] = None) -> None:
-        self.base_dir = base_dir or (Path.home() / ".needledrop" / "downloads")
+        self.base_dir = base_dir or default_library_dir()
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self._jobs: dict[str, JobStatus] = {}
         self._files: dict[str, Path] = {}
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="needledrop")
+
+    def set_base_dir(self, path: str) -> Path:
+        """Update the target download folder if non-empty."""
+        target = Path(path).expanduser() if path.strip() else default_library_dir()
+        target.mkdir(parents=True, exist_ok=True)
+        self.base_dir = target
+        return target
 
     def get_job(self, job_id: str) -> Optional[JobStatus]:
         return self._jobs.get(job_id)
@@ -558,14 +670,39 @@ class DownloadManager:
                 self._executor, self._execute_sync, job_id, req
             )
             self._files[job_id] = output_path
+            size_bytes = output_path.stat().st_size
             self._update(
                 job_id,
                 status="completed",
                 progress=100,
                 completed_tracks=len(req.tracks),
                 output_filename=output_path.name,
-                file_size_bytes=output_path.stat().st_size,
+                file_path=str(output_path),
+                file_size_bytes=size_bytes,
                 error=None,
+            )
+
+            # Record completed download in persistent history
+            primary = req.tracks[0]
+            append_history(
+                HistoryEntry(
+                    id=job_id,
+                    title=(
+                        f"{len(req.tracks)} tracks ({primary.album or primary.title})"
+                        if len(req.tracks) > 1
+                        else primary.title
+                    ),
+                    artists=primary.artists,
+                    album=primary.album,
+                    format=req.format,
+                    file_path=str(output_path),
+                    output_filename=output_path.name,
+                    file_size_bytes=size_bytes,
+                    cover_url=primary.cover_url,
+                    source=primary.source,
+                    source_url=primary.source_url,
+                    downloaded_at=datetime.now(timezone.utc).isoformat(),
+                )
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("Download job %s failed", job_id)
@@ -576,13 +713,20 @@ class DownloadManager:
             )
 
     def _execute_sync(self, job_id: str, req: DownloadRequest) -> Path:
-        if not shutil.which("ffmpeg"):
+        ffmpeg_path, _ = resolve_ffmpeg_path()
+        if not ffmpeg_path:
             raise RuntimeError(
-                "FFmpeg is required for lossless conversion and tagging, but was not found on PATH."
+                "FFmpeg was not found (neither system nor bundled). Reinstall NeedleDrop or install FFmpeg."
             )
 
-        job_dir = Path(tempfile.mkdtemp(prefix=f"nd_{job_id}_", dir=str(self.base_dir)))
+        self.base_dir.mkdir(parents=True, exist_ok=True)
         total = len(req.tracks)
+        is_single = total == 1
+        job_dir = (
+            self.base_dir
+            if is_single
+            else Path(tempfile.mkdtemp(prefix=f"nd_{job_id}_", dir=str(self.base_dir)))
+        )
         produced_files: list[Path] = []
 
         for idx, meta in enumerate(req.tracks):
@@ -604,6 +748,7 @@ class DownloadManager:
                 stem=stem,
                 fmt=req.format,
                 bitrate=req.bitrate,
+                ffmpeg_path=ffmpeg_path,
                 on_converting=lambda bp=base_pct, sp=slice_pct: self._update(
                     job_id,
                     status="converting",
@@ -618,17 +763,28 @@ class DownloadManager:
                 current_track=meta.title,
             )
             cover_bytes = _fetch_cover_bytes(meta.cover_url) if req.embed_cover else None
-            lyrics = _fetch_lyrics(meta) if req.embed_lyrics else None
-            embed_metadata(audio_file, meta, cover_bytes=cover_bytes, lyrics=lyrics)
+            lyrics = _fetch_lyrics(meta) if (req.embed_lyrics or req.save_lrc_file) else None
+            embed_metadata(
+                audio_file,
+                meta,
+                cover_bytes=cover_bytes if req.embed_cover else None,
+                lyrics=lyrics if req.embed_lyrics else None,
+            )
+            if req.save_lrc_file and lyrics:
+                lrc_path = audio_file.with_suffix(".lrc")
+                lrc_path.write_text(lyrics, encoding="utf-8")
+
             produced_files.append(audio_file)
 
         if len(produced_files) == 1:
             return produced_files[0]
 
-        zip_path = job_dir / f"NeedleDrop_{len(produced_files)}_tracks.zip"
+        zip_path = self.base_dir / f"NeedleDrop_{len(produced_files)}_tracks_{job_id[:6]}.zip"
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
             for item in produced_files:
                 zf.write(item, arcname=item.name)
+                if req.save_lrc_file and item.with_suffix(".lrc").exists():
+                    zf.write(item.with_suffix(".lrc"), arcname=item.with_suffix(".lrc").name)
         return zip_path
 
     def _download_single_track(
@@ -638,6 +794,7 @@ class DownloadManager:
         stem: str,
         fmt: AudioFormat,
         bitrate: str,
+        ffmpeg_path: str,
         on_converting: Any,
     ) -> Path:
         if meta.source.value.startswith("spotify") and meta.source_url:
@@ -649,6 +806,7 @@ class DownloadManager:
                 "format": fmt.value,
                 "output": str(dest_dir / f"{stem}.{{output-ext}}"),
                 "simple_tui": True,
+                "ffmpeg": ffmpeg_path,
             }
             if bitrate and bitrate != "auto":
                 downloader_opts["bitrate"] = bitrate
@@ -675,6 +833,7 @@ class DownloadManager:
         ydl_opts: dict[str, Any] = {
             "format": "bestaudio/best",
             "outtmpl": out_tmpl,
+            "ffmpeg_location": ffmpeg_path,
             "quiet": True,
             "no_warnings": True,
             "postprocessors": [postprocessor],

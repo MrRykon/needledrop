@@ -1,4 +1,4 @@
-"""Unit and API tests for NeedleDrop."""
+"""Unit and API tests for NeedleDrop desktop app, bundled FFmpeg, tagging, and API."""
 
 from __future__ import annotations
 
@@ -10,13 +10,17 @@ import pytest
 from fastapi.testclient import TestClient
 from mutagen.wave import WAVE
 
+from needledrop.desktop import DesktopBridge
 from needledrop.downloader import (
+    append_history,
+    clear_history,
     detect_source,
     embed_metadata,
     render_output_stem,
+    resolve_ffmpeg_path,
     sanitize_filename,
 )
-from needledrop.models import SourceType, TrackMetadata
+from needledrop.models import AudioFormat, HistoryEntry, SourceType, TrackMetadata
 from needledrop.server import app
 
 
@@ -44,6 +48,13 @@ def test_detect_source(query: str, expected: SourceType) -> None:
     assert detect_source(query) == expected
 
 
+def test_resolve_ffmpeg_bundled_or_system() -> None:
+    path, source = resolve_ffmpeg_path()
+    assert path is not None
+    assert Path(path).exists()
+    assert source in {"system", "bundled"}
+
+
 def test_sanitize_and_render_output_stem() -> None:
     assert sanitize_filename('Artist: "Song" / Live?') == "Artist_ _Song_ _ Live_"
     meta = TrackMetadata(
@@ -58,7 +69,6 @@ def test_sanitize_and_render_output_stem() -> None:
         render_output_stem("{track_number} - {artists} - {title}", meta)
         == "02 - Harborline, Sora Vale - Analog Horizons"
     )
-    # Invalid placeholder gracefully falls back
     assert render_output_stem("{nonexistent}", meta) == "Harborline, Sora Vale - Analog Horizons"
 
 
@@ -74,7 +84,6 @@ def test_embed_metadata_wav_id3(tmp_path: Path) -> None:
     wav_file = tmp_path / "sample.wav"
     _create_tiny_wav(wav_file)
 
-    # Minimal valid PNG signature bytes for cover test
     png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake"
     meta = TrackMetadata(
         id="t1",
@@ -101,8 +110,17 @@ def test_embed_metadata_wav_id3(tmp_path: Path) -> None:
     assert any(k.startswith("APIC") for k in tagged.tags.keys())
 
 
+def test_desktop_bridge_info() -> None:
+    bridge = DesktopBridge()
+    info = bridge.get_app_info()
+    assert info["desktop"] is True
+    assert "version" in info
+    assert "platform" in info
+
+
 def test_api_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("needledrop.server.SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr("needledrop.downloader.HISTORY_FILE", tmp_path / "history.json")
     client = TestClient(app)
 
     index_res = client.get("/")
@@ -113,27 +131,55 @@ def test_api_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert health_res.status_code == 200
     data = health_res.json()
     assert data["status"] == "ok"
-    assert "version" in data
-    assert "ffmpeg_available" in data
-    assert "yt_dlp_available" in data
+    assert data["ffmpeg_available"] is True
+    assert data["ffmpeg_source"] in {"system", "bundled"}
+    assert data["mutagen_available"] is True
+    assert data["yt_dlp_available"] is True
 
     empty_inspect = client.post("/api/inspect", json={"url": "   "})
     assert empty_inspect.status_code == 400
 
-    settings_get = client.get("/api/settings")
-    assert settings_get.status_code == 200
-    assert settings_get.json()["default_format"] in {"flac", "wav", "opus", "m4a", "mp3"}
+    empty_batch = client.post("/api/inspect/batch", json={"urls": ["  ", ""]})
+    assert empty_batch.status_code == 400
 
     new_settings = {
         "default_format": "opus",
         "bitrate": "256k",
         "embed_cover": True,
         "embed_lyrics": False,
+        "save_lrc_file": True,
         "output_template": "{track_number} - {title}",
+        "download_dir": str(tmp_path / "music"),
+        "setup_completed": True,
     }
     settings_post = client.post("/api/settings", json=new_settings)
     assert settings_post.status_code == 200
     assert settings_post.json() == new_settings
+
+    # History endpoints
+    clear_history()
+    assert client.get("/api/history").json() == []
+    append_history(
+        HistoryEntry(
+            id="hist-1",
+            title="Analog Horizons",
+            artists=["Harborline"],
+            album="Midnight Tape",
+            format=AudioFormat.flac,
+            file_path="",
+            output_filename="Harborline - Analog Horizons.flac",
+            file_size_bytes=28_000_000,
+        )
+    )
+    items = client.get("/api/history").json()
+    assert len(items) == 1
+    assert items[0]["id"] == "hist-1"
+    assert client.delete("/api/history/hist-1").status_code == 200
+    assert client.get("/api/history").json() == []
+
+    # App icon endpoint
+    assert client.get("/icon.png").status_code == 200
+    assert client.get("/favicon.ico").status_code == 200
 
     missing_job = client.get("/api/jobs/does-not-exist")
     assert missing_job.status_code == 404

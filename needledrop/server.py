@@ -1,10 +1,10 @@
-"""FastAPI server serving the NeedleDrop REST/SSE API and static web interface."""
+"""FastAPI server serving the NeedleDrop REST/SSE API, icons, and static web interface."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import shutil
+import os
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -14,22 +14,38 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from needledrop import __version__
-from needledrop.downloader import DownloadManager, inspect_url, sanitize_filename
+from needledrop.downloader import (
+    DownloadManager,
+    clear_history,
+    default_library_dir,
+    delete_history_entry,
+    fetch_lyrics_preview,
+    inspect_url,
+    load_history,
+    resolve_ffmpeg_path,
+    sanitize_filename,
+)
 from needledrop.models import (
+    BatchInspectRequest,
+    BatchInspectResponse,
     DownloadRequest,
+    HistoryEntry,
     InspectRequest,
     InspectResponse,
     JobStatus,
+    LyricsRequest,
+    LyricsResponse,
     UserSettings,
 )
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT_DIR / "web"
+ICONS_DIR = ROOT_DIR / "packaging" / "icons"
 SETTINGS_FILE = Path.home() / ".needledrop" / "settings.json"
 
 app = FastAPI(
     title="NeedleDrop",
-    description="Clean, open-source web UI for lossless Spotify & YouTube music downloads.",
+    description="Clean, open-source desktop & web app for lossless Spotify & YouTube music downloads.",
     version=__version__,
 )
 
@@ -37,11 +53,9 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
-
-download_manager = DownloadManager()
 
 
 def _load_settings() -> UserSettings:
@@ -51,7 +65,7 @@ def _load_settings() -> UserSettings:
             return UserSettings.model_validate(data)
         except (OSError, ValueError):
             pass
-    return UserSettings()
+    return UserSettings(download_dir=str(default_library_dir()))
 
 
 def _save_settings(settings: UserSettings) -> None:
@@ -63,6 +77,11 @@ def _save_settings(settings: UserSettings) -> None:
 
 
 _current_settings: UserSettings = _load_settings()
+download_manager = DownloadManager(
+    base_dir=Path(_current_settings.download_dir).expanduser()
+    if _current_settings.download_dir
+    else default_library_dir()
+)
 
 
 def _detect_spotdl_version() -> str:
@@ -84,13 +103,19 @@ def _module_available(name: str) -> bool:
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    """Return engine availability and versions."""
+    """Return bundled prerequisite status, engine versions, and desktop mode flag."""
+    ffmpeg_path, ffmpeg_source = resolve_ffmpeg_path()
     return {
         "status": "ok",
         "version": __version__,
         "spotdl_version": _detect_spotdl_version(),
-        "ffmpeg_available": shutil.which("ffmpeg") is not None,
+        "ffmpeg_available": ffmpeg_path is not None,
+        "ffmpeg_source": ffmpeg_source,
+        "ffmpeg_path": ffmpeg_path,
         "yt_dlp_available": _module_available("yt_dlp"),
+        "mutagen_available": _module_available("mutagen"),
+        "download_dir": str(download_manager.base_dir),
+        "desktop_mode": os.environ.get("NEEDLEDROP_DESKTOP_MODE") == "1",
     }
 
 
@@ -110,6 +135,34 @@ async def inspect_endpoint(payload: InspectRequest) -> InspectResponse:
             status_code=502,
             detail=f"Could not inspect that link: {exc}",
         ) from exc
+
+
+@app.post("/api/inspect/batch", response_model=BatchInspectResponse)
+async def inspect_batch_endpoint(payload: BatchInspectRequest) -> BatchInspectResponse:
+    """Inspect multiple Spotify or YouTube links in one batch request."""
+    cleaned_urls = [u.strip() for u in payload.urls if u.strip()]
+    if not cleaned_urls:
+        raise HTTPException(status_code=400, detail="Please provide at least one URL.")
+
+    loop = asyncio.get_running_loop()
+    items: list[InspectResponse] = []
+    errors: list[dict[str, str]] = []
+
+    for url in cleaned_urls:
+        try:
+            res = await loop.run_in_executor(None, inspect_url, url)
+            items.append(res)
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"url": url, "error": str(exc)})
+
+    return BatchInspectResponse(items=items, errors=errors)
+
+
+@app.post("/api/lyrics", response_model=LyricsResponse)
+async def lyrics_endpoint(payload: LyricsRequest) -> LyricsResponse:
+    """Fetch synchronized or plain lyrics preview for a track."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, fetch_lyrics_preview, payload.title, payload.artist)
 
 
 @app.post("/api/download", response_model=JobStatus)
@@ -174,9 +227,45 @@ async def download_file_endpoint(job_id: str) -> FileResponse:
     )
 
 
+@app.get("/api/history", response_model=list[HistoryEntry])
+async def get_history_endpoint() -> list[HistoryEntry]:
+    """Return persisted download history."""
+    return load_history()
+
+
+@app.delete("/api/history/{entry_id}")
+async def delete_history_endpoint(entry_id: str) -> dict[str, bool]:
+    """Delete a single entry from download history."""
+    removed = delete_history_entry(entry_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="History entry not found.")
+    return {"deleted": True}
+
+
+@app.delete("/api/history")
+async def clear_history_endpoint() -> dict[str, bool]:
+    """Clear all saved download history entries."""
+    clear_history()
+    return {"cleared": True}
+
+
+@app.get("/api/history/{entry_id}/audio")
+async def history_audio_endpoint(entry_id: str) -> FileResponse:
+    """Stream a completed audio track from history for the built-in preview player."""
+    entry = next((e for e in load_history() if e.id == entry_id), None)
+    if not entry or not entry.file_path:
+        raise HTTPException(status_code=404, detail="Audio entry not found.")
+    path = Path(entry.file_path)
+    if not path.exists() or path.suffix.lower() == ".zip":
+        raise HTTPException(status_code=404, detail="Audio file unavailable for inline preview.")
+    return FileResponse(path=str(path))
+
+
 @app.get("/api/settings", response_model=UserSettings)
 async def get_settings() -> UserSettings:
     """Return current user preferences."""
+    if not _current_settings.download_dir:
+        _current_settings.download_dir = str(download_manager.base_dir)
     return _current_settings
 
 
@@ -184,12 +273,33 @@ async def get_settings() -> UserSettings:
 async def update_settings(payload: UserSettings) -> UserSettings:
     """Update and persist user preferences."""
     global _current_settings
+    if payload.download_dir.strip():
+        try:
+            download_manager.set_base_dir(payload.download_dir)
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid download folder: {exc}") from exc
     _current_settings = payload
     try:
         _save_settings(payload)
     except OSError:
         pass
     return _current_settings
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> FileResponse:
+    ico = ICONS_DIR / "needledrop.ico"
+    if ico.exists():
+        return FileResponse(str(ico), media_type="image/x-icon")
+    raise HTTPException(status_code=404, detail="Favicon not found.")
+
+
+@app.get("/icon.png", include_in_schema=False)
+async def app_icon() -> FileResponse:
+    png = ICONS_DIR / "needledrop.png"
+    if png.exists():
+        return FileResponse(str(png), media_type="image/png")
+    raise HTTPException(status_code=404, detail="Icon not found.")
 
 
 # Static web assets
@@ -201,7 +311,7 @@ if WEB_DIR.exists():
 
 @app.get("/", include_in_schema=False)
 async def serve_index() -> FileResponse:
-    """Serve the single-page NeedleDrop web interface."""
+    """Serve the single-page NeedleDrop web/desktop interface."""
     index_path = WEB_DIR / "index.html"
     if not index_path.exists():
         raise HTTPException(status_code=404, detail="Web UI assets not found.")

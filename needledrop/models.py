@@ -1,4 +1,4 @@
-"""Pydantic v2 data models for the NeedleDrop API and download engine."""
+"""Pydantic v2 data models for the NeedleDrop API, desktop bridge, and download engine."""
 
 from enum import Enum
 from typing import Literal, Optional
@@ -60,6 +60,19 @@ class InspectResponse(BaseModel):
     tracks: list[TrackMetadata] = Field(default_factory=list)
 
 
+class BatchInspectRequest(BaseModel):
+    """Request payload for inspecting multiple Spotify/YouTube links at once."""
+
+    urls: list[str] = Field(..., min_length=1, max_length=50)
+
+
+class BatchInspectResponse(BaseModel):
+    """Combined results from a batch inspection request."""
+
+    items: list[InspectResponse] = Field(default_factory=list)
+    errors: list[dict[str, str]] = Field(default_factory=list)
+
+
 class DownloadRequest(BaseModel):
     """Request payload for queuing a single or batch download job."""
 
@@ -68,6 +81,7 @@ class DownloadRequest(BaseModel):
     bitrate: str = "auto"
     embed_cover: bool = True
     embed_lyrics: bool = True
+    save_lrc_file: bool = False
     output_template: str = "{artists} - {title}"
 
 
@@ -84,8 +98,40 @@ class JobStatus(BaseModel):
     completed_tracks: int = Field(default=0, ge=0)
     total_tracks: int = Field(default=0, ge=0)
     output_filename: Optional[str] = None
+    file_path: Optional[str] = None
     file_size_bytes: Optional[int] = None
     error: Optional[str] = None
+
+
+class HistoryEntry(BaseModel):
+    """Persisted record of a completed download shown in Library & History."""
+
+    id: str
+    title: str
+    artists: list[str] = Field(default_factory=list)
+    album: str = ""
+    format: AudioFormat = AudioFormat.flac
+    file_path: str = ""
+    output_filename: str = ""
+    file_size_bytes: int = 0
+    cover_url: Optional[str] = None
+    source: SourceType = SourceType.search
+    source_url: str = ""
+    downloaded_at: str = ""
+
+
+class LyricsRequest(BaseModel):
+    """Request payload for fetching synced or plain lyrics preview."""
+
+    title: str = Field(..., min_length=1)
+    artist: str = ""
+
+
+class LyricsResponse(BaseModel):
+    """Lyrics lookup result returned to the UI."""
+
+    lyrics: Optional[str] = None
+    synced: bool = False
 
 
 class UserSettings(BaseModel):
@@ -95,4 +141,7 @@ class UserSettings(BaseModel):
     bitrate: str = "auto"
     embed_cover: bool = True
     embed_lyrics: bool = True
+    save_lrc_file: bool = False
     output_template: str = "{artists} - {title}"
+    download_dir: str = ""
+    setup_completed: bool = False
