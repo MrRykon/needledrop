@@ -307,6 +307,9 @@ def test_download_manager_skip_existing(tmp_path: Path, monkeypatch: pytest.Monk
         raise AssertionError("Should have skipped existing file")
 
     monkeypatch.setattr(mgr, "_download_single_track", _fail_download)
+    monkeypatch.setattr(
+        "needledrop.downloader.ensure_deno_runtime", lambda auto_download=True: {}
+    )
     req = DownloadRequest(
         tracks=[meta],
         format=AudioFormat.wav,
@@ -319,3 +322,239 @@ def test_download_manager_skip_existing(tmp_path: Path, monkeypatch: pytest.Monk
     out = mgr._execute_sync("job-skip", req)
     assert out == existing
     assert called is False
+
+
+def test_spotify_album_inspect_fast_and_string_year(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from spotdl.types.album import Album
+    from spotdl.types.song import Song
+    from spotdl.utils.spotify import SpotifyClient
+
+    from needledrop.downloader import ensure_spotify_client, inspect_url
+
+    monkeypatch.setattr(SpotifyClient, "_instance", None)
+    monkeypatch.setattr(SpotifyClient, "_use_official_api", False)
+    client = ensure_spotify_client()
+    assert client is not None
+    # Calling again is idempotent and returns the same instance
+    assert ensure_spotify_client() is client
+
+    fake_song = SimpleNamespace(
+        song_id="tr-1",
+        name="Dejarte Ir",
+        artists=["Maisak"],
+        artist="Maisak",
+        album_name="Vallenatico pa la Disco",
+        album_artist="Maisak",
+        year="2026",
+        date="2026-01-10",
+        track_number=1,
+        tracks_count=17,
+        disc_number=1,
+        disc_count=1,
+        genres=["", "Vallenato", " "],
+        publisher="Independent",
+        duration=156,
+        cover_url="https://i.scdn.co/image/example",
+        url="https://open.spotify.com/track/16vfIvWt0Gw8z2Kj3CE3qt",
+        isrc="USXX26000001",
+        lyrics=None,
+    )
+    captured: dict[str, object] = {}
+
+    def _fake_album_from_url(url: str, fetch_songs: bool = True):  # type: ignore[no-untyped-def]
+        captured["url"] = url
+        captured["fetch_songs"] = fetch_songs
+        return SimpleNamespace(
+            name="Vallenatico pa la Disco",
+            songs=[fake_song],
+            urls=[fake_song.url],
+        )
+
+    def _forbid_song_from_url(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("Should not re-fetch each track with Song.from_url")
+
+    monkeypatch.setattr(Album, "from_url", _fake_album_from_url)
+    monkeypatch.setattr(Song, "from_url", _forbid_song_from_url)
+
+    res = inspect_url("https://open.spotify.com/album/2NIdcHU9Bs37j9a7WHtUMH?si=abc")
+    assert captured["fetch_songs"] is False
+    assert res.source == SourceType.spotify_album
+    assert res.collection_title == "Vallenatico pa la Disco"
+    assert len(res.tracks) == 1
+    track = res.tracks[0]
+    assert track.year == 2026
+    assert track.album_artist == "Maisak"
+    assert track.total_tracks == 17
+    assert track.disc_number == 1
+    assert track.total_discs == 1
+    assert track.genre == "Vallenato"
+    assert track.label == "Independent"
+
+
+def test_spotify_inspect_keyerror_friendly_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    from spotdl.types.album import Album
+    from spotdl.utils.spotify import SpotifyClient
+
+    from needledrop.downloader import inspect_url
+
+    monkeypatch.setattr(SpotifyClient, "_instance", None)
+    monkeypatch.setattr(SpotifyClient, "_use_official_api", False)
+
+    def _raise_keyerror(url: str, fetch_songs: bool = True):  # type: ignore[no-untyped-def]
+        raise KeyError("artists")
+
+    monkeypatch.setattr(Album, "from_url", _raise_keyerror)
+
+    with pytest.raises(RuntimeError, match="Spotify did not return metadata"):
+        inspect_url("https://open.spotify.com/album/2NldcHU9Bs37j9a7WHtUMH")
+
+
+def test_download_manager_album_layout_desktop_and_web(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from needledrop.models import JobStatus
+
+    music_dir = tmp_path / "music"
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setattr(
+        "needledrop.downloader.ensure_deno_runtime", lambda auto_download=True: {}
+    )
+    monkeypatch.setattr(
+        "needledrop.downloader.get_app_paths",
+        lambda: SimpleNamespace(cache_dir=cache_dir),
+    )
+
+    tracks = [
+        TrackMetadata(
+            id="t1",
+            title="Track One",
+            artists=["Artist A"],
+            album="Album X",
+            track_number=1,
+        ),
+        TrackMetadata(
+            id="t2",
+            title="Track Two",
+            artists=["Artist A"],
+            album="Album X",
+            track_number=2,
+        ),
+    ]
+    req = DownloadRequest(
+        tracks=tracks,
+        format=AudioFormat.wav,
+        folder_structure=FolderStructure.artist_album,
+        embed_cover=False,
+        embed_lyrics=False,
+    )
+
+    mgr = DownloadManager(base_dir=music_dir)
+
+    def _fake_download(meta, dest_dir, stem, fmt, bitrate, ffmpeg_path, on_converting):  # type: ignore[no-untyped-def]
+        out = dest_dir / f"{stem}.{fmt.value}"
+        _create_tiny_wav(out)
+        on_converting()
+        return out
+
+    monkeypatch.setattr(mgr, "_download_single_track", _fake_download)
+
+    # Desktop mode: clean files in music_dir, no nd_* temp folders, no .zip clutter
+    monkeypatch.setenv("NEEDLEDROP_DESKTOP_MODE", "1")
+    mgr._jobs["job-desk"] = JobStatus(job_id="job-desk", total_tracks=2)
+    out_desk = mgr._execute_sync("job-desk", req)
+    assert out_desk.parent == music_dir / "Artist A" / "Album X"
+    assert not list(music_dir.glob("nd_*"))
+    assert not list(music_dir.rglob("*.zip"))
+    assert len(list((music_dir / "Artist A" / "Album X").glob("*.wav"))) == 2
+    assert mgr._job_sizes["job-desk"] > out_desk.stat().st_size
+
+    # Web mode: clean files in music_dir + zip bundle placed under cache_dir/bundles
+    monkeypatch.delenv("NEEDLEDROP_DESKTOP_MODE", raising=False)
+    mgr._jobs["job-web"] = JobStatus(job_id="job-web", total_tracks=2)
+    out_web = mgr._execute_sync("job-web", req)
+    assert out_web.suffix == ".zip"
+    assert out_web.parent == cache_dir / "bundles"
+    assert not list(music_dir.glob("nd_*"))
+    assert not list(music_dir.rglob("*.zip"))
+
+
+def test_spotify_download_falls_back_to_ytdlp_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import spotdl.download.downloader as spotdl_dl
+    import yt_dlp
+    from spotdl.utils.spotify import SpotifyClient
+
+    monkeypatch.setattr(SpotifyClient, "_instance", None)
+    monkeypatch.setattr(SpotifyClient, "_use_official_api", False)
+    monkeypatch.setattr(
+        "needledrop.downloader.ensure_deno_runtime", lambda auto_download=True: {}
+    )
+
+    class _FailingSpotDownloader:
+        def __init__(self, opts):  # type: ignore[no-untyped-def]
+            self.opts = opts
+            self.loop = None
+
+        def download_song(self, song):  # type: ignore[no-untyped-def]
+            raise RuntimeError("simulated spotdl failure")
+
+    captured_targets: list[str] = []
+
+    class _FakeYoutubeDL:
+        def __init__(self, opts):  # type: ignore[no-untyped-def]
+            self.opts = opts
+
+        def __enter__(self):  # type: ignore[no-untyped-def]
+            return self
+
+        def __exit__(self, *args):  # type: ignore[no-untyped-def]
+            return False
+
+        def download(self, urls):  # type: ignore[no-untyped-def]
+            captured_targets.extend(urls)
+            out_file = tmp_path / "Maisak - Dejarte Ir.wav"
+            _create_tiny_wav(out_file)
+
+    monkeypatch.setattr(spotdl_dl, "Downloader", _FailingSpotDownloader)
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _FakeYoutubeDL)
+
+    mgr = DownloadManager(base_dir=tmp_path)
+    meta = TrackMetadata(
+        id="sp-1",
+        title="Dejarte Ir",
+        artists=["Maisak"],
+        album="Vallenatico pa la Disco",
+        source=SourceType.spotify_album,
+        source_url="https://open.spotify.com/track/16vfIvWt0Gw8z2Kj3CE3qt",
+    )
+    out = mgr._download_single_track(
+        meta=meta,
+        dest_dir=tmp_path,
+        stem="Maisak - Dejarte Ir",
+        fmt=AudioFormat.wav,
+        bitrate="auto",
+        ffmpeg_path="ffmpeg",
+        on_converting=lambda: None,
+    )
+    assert out.exists()
+    assert out.name == "Maisak - Dejarte Ir.wav"
+    assert captured_targets == ["ytsearch1:Maisak Dejarte Ir"]
+
+
+def test_bundled_runtime_data_available_offline() -> None:
+    import certifi
+    from curl_cffi.requests import Session as CurlSession
+    from spotdl.utils.formatter import slugify
+    from ytmusicapi import YTMusic
+
+    assert slugify("Mi Flaca, Mi Amor, Mi Bebé") == "mi-flaca-mi-amor-mi-bebe"
+    assert slugify("東京ナイト")
+    YTMusic()
+    assert Path(certifi.where()).is_file()
+    session = CurlSession()
+    session.close()

@@ -27,11 +27,11 @@ logger = logging.getLogger(__name__)
 
 
 def _ensure_std_streams() -> None:
-    """Provide dummy streams in console=False frozen Windows GUI builds."""
+    """Provide devnull streams with valid fileno() in console=False frozen GUI builds."""
     if sys.stdout is None:
-        sys.stdout = io.StringIO()
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
     if sys.stderr is None:
-        sys.stderr = io.StringIO()
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
 
 
 def _configure_desktop_logging() -> Path:
@@ -246,8 +246,8 @@ def _run_smoke_test() -> int:
                     raise RuntimeError(f"Route {route} returned HTTP {resp.status}")
 
         if sys.platform == "win32":
-            import webview  # noqa: F401
             import clr
+            import webview  # noqa: F401
 
             clr.AddReference("System.Drawing")
             from System.Drawing import Icon  # type: ignore[import-not-found]
@@ -255,6 +255,34 @@ def _run_smoke_test() -> int:
             win_icon = Icon(str(icon_path))
             report["windows_icon_size"] = [win_icon.Width, win_icon.Height]
             win_icon.Dispose()
+
+        # Offline verification of bundled Spotify/YouTube runtime data & native extensions
+        import certifi
+        import yt_dlp
+        from curl_cffi.requests import Session as CurlSession
+        from spotdl.download.downloader import Downloader  # noqa: F401
+        from spotdl.types.album import Album  # noqa: F401
+        from spotdl.types.artist import Artist  # noqa: F401
+        from spotdl.types.playlist import Playlist  # noqa: F401
+        from spotdl.types.song import Song  # noqa: F401
+        from spotdl.utils.formatter import slugify
+        from ytmusicapi import YTMusic
+
+        from needledrop.downloader import ensure_spotify_client
+
+        if slugify("Mi Flaca, Mi Amor, Mi Bebé") != "mi-flaca-mi-amor-mi-bebe":
+            raise RuntimeError("text_unidecode / slugify Latin check failed")
+        if not slugify("東京ナイト"):
+            raise RuntimeError("pykakasi dictionary check failed")
+        YTMusic()
+        if not Path(certifi.where()).is_file():
+            raise RuntimeError(f"certifi CA bundle missing: {certifi.where()}")
+        curl_session: Any = CurlSession()
+        curl_session.close()
+        ensure_spotify_client()
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}):
+            pass
+        report["spotify_pipeline_ready"] = True
 
         report["ok"] = True
         print(json.dumps(report), flush=True)

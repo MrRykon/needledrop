@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import ipaddress
 import json
 import logging
 import mimetypes
+import os
+import platform
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
+import threading
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -65,10 +70,132 @@ _SAFE_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _SPOTIFY_URI_RE = re.compile(r"^spotify:(track|album|playlist|artist):([A-Za-z0-9]+)$")
 _SPOTIFY_PATH_RE = re.compile(r"^/(?:intl-[a-z]{2}/)?(track|album|playlist|artist)/([A-Za-z0-9]+)")
 _LRC_TIMESTAMP_RE = re.compile(r"\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]")
+_SPOTIFY_CLIENT_LOCK = threading.Lock()
+_DENO_LOCK = threading.Lock()
+_DENO_DOWNLOAD_ATTEMPTED = False
 
 _LEGACY_HISTORY_FILE = Path.home() / ".needledrop" / "history.json"
 HISTORY_FILE = get_app_paths().history_file
 migrate_legacy_file(_LEGACY_HISTORY_FILE, HISTORY_FILE)
+
+
+def ensure_spotify_client() -> Any:
+    """Initialize spotDL's SpotifyClient singleton once (thread-safe, idempotent).
+
+    Uses official Spotify Web API credentials if configured in SecretsStore/env;
+    otherwise initializes the default public SpotipyFree client (no login required).
+    """
+    from spotdl.utils.config import DEFAULT_CONFIG
+    from spotdl.utils.spotify import SpotifyClient
+
+    with _SPOTIFY_CLIENT_LOCK:
+        if SpotifyClient._instance is not None:  # pylint: disable=protected-access
+            return SpotifyClient()
+
+        from needledrop.config.store import SecretsStore
+
+        secrets = SecretsStore()
+        client_id = secrets.get("spotify", "client_id")
+        client_secret = secrets.get("spotify", "client_secret")
+
+        if client_id and client_secret:
+            return SpotifyClient.init(
+                client_id=client_id,
+                client_secret=client_secret,
+                no_cache=True,
+                headless=True,
+                use_official_api=True,
+            )
+
+        return SpotifyClient.init(
+            client_id=DEFAULT_CONFIG["client_id"],
+            client_secret=DEFAULT_CONFIG["client_secret"],
+            no_cache=True,
+            headless=True,
+            use_official_api=False,
+        )
+
+
+def ensure_deno_runtime(auto_download: bool = True) -> dict[str, Any]:
+    """Return yt-dlp js_runtimes options, provisioning Deno once if needed.
+
+    Falls back to system bun/node if Deno cannot be downloaded or executed.
+    """
+    global _DENO_DOWNLOAD_ATTEMPTED  # noqa: PLW0603
+
+    from spotdl.utils.config import get_spotdl_path
+    from spotdl.utils.deno import (
+        DENO_RELEASE_LATEST_URL,
+        DENO_RELEASE_URL,
+        DENO_TARGETS,
+        get_deno_path,
+    )
+
+    def _deno_opts(path: Path) -> dict[str, Any]:
+        return {"js_runtimes": {"deno": {"path": str(path.resolve())}}}
+
+    existing = get_deno_path()
+    if existing is not None and existing.is_file() and (
+        os.name == "nt" or os.access(existing, os.X_OK)
+    ):
+        return _deno_opts(existing)
+
+    if auto_download:
+        with _DENO_LOCK:
+            existing = get_deno_path()
+            if existing is not None and existing.is_file() and (
+                os.name == "nt" or os.access(existing, os.X_OK)
+            ):
+                return _deno_opts(existing)
+
+            if not _DENO_DOWNLOAD_ATTEMPTED:
+                _DENO_DOWNLOAD_ATTEMPTED = True
+                try:
+                    os_name = platform.system().lower()
+                    os_arch = platform.machine().lower()
+                    target = DENO_TARGETS.get(os_name, {}).get(os_arch)
+                    if target:
+                        latest_resp = requests.get(
+                            DENO_RELEASE_LATEST_URL, allow_redirects=True, timeout=15
+                        )
+                        latest_resp.raise_for_status()
+                        version = latest_resp.content.decode("utf-8").strip()
+                        archive_url = DENO_RELEASE_URL.format(version=version, target=target)
+                        archive_resp = requests.get(
+                            archive_url, allow_redirects=True, timeout=60
+                        )
+                        archive_resp.raise_for_status()
+
+                        deno_filename = "deno.exe" if os_name == "windows" else "deno"
+                        dest_dir = Path(get_spotdl_path())
+                        dest_dir.mkdir(parents=True, exist_ok=True)
+                        deno_path = dest_dir / deno_filename
+                        tmp_path = dest_dir / f"{deno_filename}.tmp"
+
+                        with zipfile.ZipFile(io.BytesIO(archive_resp.content)) as zf:
+                            member = next(
+                                (n for n in zf.namelist() if Path(n).name == deno_filename),
+                                None,
+                            )
+                            if member is None:
+                                raise RuntimeError("Deno binary missing from release archive")
+                            with zf.open(member) as src:
+                                tmp_path.write_bytes(src.read())
+
+                        if os_name in {"linux", "darwin"}:
+                            tmp_path.chmod(tmp_path.stat().st_mode | stat.S_IEXEC)
+                        tmp_path.replace(deno_path)
+                        logger.info("Provisioned Deno %s at %s", version, deno_path)
+                        return _deno_opts(deno_path)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Could not auto-provision Deno runtime: %s", exc)
+
+    for fallback in ("bun", "node"):
+        found = shutil.which(fallback)
+        if found:
+            return {"js_runtimes": {fallback: {"path": found}}}
+
+    return {}
 
 
 def default_library_dir() -> Path:
@@ -199,14 +326,35 @@ def resolve_track_dir(
 
 def _song_to_track_metadata(song: Any, source: SourceType = SourceType.spotify_track) -> TrackMetadata:
     """Convert a spotdl Song object into a normalized TrackMetadata record."""
-    artists = list(getattr(song, "artists", None) or [])
+    artists = [str(a).strip() for a in (getattr(song, "artists", None) or []) if str(a).strip()]
     if not artists and getattr(song, "artist", None):
-        artists = [song.artist]
-    genres = list(getattr(song, "genres", None) or [])
-    raw_year = getattr(song, "year", None)
-    year = int(raw_year) if isinstance(raw_year, int) and 1900 <= raw_year <= 2100 else None
+        artists = [str(song.artist).strip()]
+    genres = [str(g).strip() for g in (getattr(song, "genres", None) or []) if str(g).strip()]
+    year = _extract_year(getattr(song, "year", None) or getattr(song, "date", None))
     raw_track_num = getattr(song, "track_number", None)
-    track_number = int(raw_track_num) if isinstance(raw_track_num, int) and raw_track_num >= 1 else None
+    track_number = (
+        int(raw_track_num)
+        if isinstance(raw_track_num, int) and raw_track_num >= 1
+        else None
+    )
+    raw_total_tracks = getattr(song, "tracks_count", None)
+    total_tracks = (
+        int(raw_total_tracks)
+        if isinstance(raw_total_tracks, int) and raw_total_tracks >= 1
+        else None
+    )
+    raw_disc_num = getattr(song, "disc_number", None)
+    disc_number = (
+        int(raw_disc_num)
+        if isinstance(raw_disc_num, int) and raw_disc_num >= 1
+        else None
+    )
+    raw_total_discs = getattr(song, "disc_count", None)
+    total_discs = (
+        int(raw_total_discs)
+        if isinstance(raw_total_discs, int) and raw_total_discs >= 1
+        else None
+    )
     raw_dur = getattr(song, "duration", None)
     duration_sec = int(raw_dur) if isinstance(raw_dur, (int, float)) and raw_dur >= 0 else None
 
@@ -215,9 +363,14 @@ def _song_to_track_metadata(song: Any, source: SourceType = SourceType.spotify_t
         title=str(getattr(song, "name", "Untitled")),
         artists=artists,
         album=str(getattr(song, "album_name", "") or ""),
+        album_artist=str(getattr(song, "album_artist", "") or ""),
         year=year,
         track_number=track_number,
+        total_tracks=total_tracks,
+        disc_number=disc_number,
+        total_discs=total_discs,
         genre=genres[0] if genres else "",
+        label=str(getattr(song, "publisher", "") or ""),
         duration_sec=duration_sec,
         cover_url=getattr(song, "cover_url", None),
         source=source,
@@ -225,6 +378,34 @@ def _song_to_track_metadata(song: Any, source: SourceType = SourceType.spotify_t
         isrc=getattr(song, "isrc", None),
         lyrics_available=bool(getattr(song, "lyrics", None)),
     )
+
+
+def _track_metadata_to_spotdl_song(meta: TrackMetadata) -> Any:
+    """Build a spotdl Song object from TrackMetadata, avoiding redundant Song.from_url calls."""
+    from spotdl.types.song import Song
+
+    if meta.title and meta.artists:
+        return Song.from_missing_data(
+            name=meta.title,
+            artists=list(meta.artists),
+            artist=meta.artists[0],
+            album_name=meta.album or meta.title,
+            album_artist=meta.album_artist or meta.artists[0],
+            year=meta.year,
+            date=str(meta.year) if meta.year else None,
+            track_number=meta.track_number,
+            tracks_count=meta.total_tracks,
+            disc_number=meta.disc_number or 1,
+            disc_count=meta.total_discs or 1,
+            duration=meta.duration_sec or 0,
+            song_id=meta.id,
+            url=meta.source_url,
+            cover_url=meta.cover_url,
+            isrc=meta.isrc,
+            publisher=meta.label or None,
+            genres=[meta.genre] if meta.genre else [],
+        )
+    return Song.from_url(meta.source_url)
 
 
 def _normalize_spotify_url(url: str, source: SourceType) -> str:
@@ -257,37 +438,44 @@ def inspect_url(url: str) -> InspectResponse:
         from spotdl.types.playlist import Playlist
         from spotdl.types.song import Song
 
+        ensure_spotify_client()
         normalized_url = _normalize_spotify_url(cleaned, source)
-        if source == SourceType.spotify_track:
-            song = Song.from_url(normalized_url)
+        try:
+            if source == SourceType.spotify_track:
+                song = Song.from_url(normalized_url)
+                return InspectResponse(
+                    source=source,
+                    collection_title=song.album_name or song.name,
+                    tracks=[_song_to_track_metadata(song, source)],
+                )
+            if source == SourceType.spotify_album:
+                album = Album.from_url(normalized_url, fetch_songs=False)
+                songs = album.songs or [Song.from_url(u) for u in album.urls]
+                return InspectResponse(
+                    source=source,
+                    collection_title=album.name,
+                    tracks=[_song_to_track_metadata(s, source) for s in songs],
+                )
+            if source == SourceType.spotify_playlist:
+                playlist = Playlist.from_url(normalized_url, fetch_songs=False)
+                songs = playlist.songs or [Song.from_url(u) for u in playlist.urls]
+                return InspectResponse(
+                    source=source,
+                    collection_title=playlist.name,
+                    tracks=[_song_to_track_metadata(s, source) for s in songs],
+                )
+            artist = Artist.from_url(normalized_url, fetch_songs=False)
+            songs = artist.songs or [Song.from_url(u) for u in artist.urls]
             return InspectResponse(
                 source=source,
-                collection_title=song.album_name or song.name,
-                tracks=[_song_to_track_metadata(song, source)],
-            )
-        if source == SourceType.spotify_album:
-            album = Album.from_url(normalized_url)
-            songs = [Song.from_url(u) for u in album.urls]
-            return InspectResponse(
-                source=source,
-                collection_title=album.name,
+                collection_title=artist.name,
                 tracks=[_song_to_track_metadata(s, source) for s in songs],
             )
-        if source == SourceType.spotify_playlist:
-            playlist = Playlist.from_url(normalized_url)
-            songs = [Song.from_url(u) for u in playlist.urls]
-            return InspectResponse(
-                source=source,
-                collection_title=playlist.name,
-                tracks=[_song_to_track_metadata(s, source) for s in songs],
-            )
-        artist = Artist.from_url(normalized_url)
-        songs = [Song.from_url(u) for u in artist.urls]
-        return InspectResponse(
-            source=source,
-            collection_title=artist.name,
-            tracks=[_song_to_track_metadata(s, source) for s in songs],
-        )
+        except KeyError as exc:
+            raise RuntimeError(
+                "Spotify did not return metadata for that link. "
+                "Make sure the URL is valid and public, then try again."
+            ) from exc
 
     # YouTube / YouTube Music / Search via yt-dlp
     import yt_dlp
@@ -1125,6 +1313,7 @@ class DownloadManager:
         self._requests: dict[str, DownloadRequest] = {}
         self._cancelled: set[str] = set()
         self._files: dict[str, Path] = {}
+        self._job_sizes: dict[str, int] = {}
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="needledrop")
 
     def set_base_dir(self, path: str) -> Path:
@@ -1191,7 +1380,7 @@ class DownloadManager:
             if job_id in self._cancelled:
                 return
             self._files[job_id] = output_path
-            size_bytes = output_path.stat().st_size
+            size_bytes = self._job_sizes.get(job_id, output_path.stat().st_size)
             self._update(
                 job_id,
                 status="completed",
@@ -1244,14 +1433,19 @@ class DownloadManager:
                 "FFmpeg was not found (neither system nor bundled). Reinstall NeedleDrop or install FFmpeg."
             )
 
+        from spotdl.utils.deno import get_deno_path
+
+        if get_deno_path() is None:
+            self._update(
+                job_id,
+                status="fetching",
+                current_track="Preparing YouTube audio engine (one-time)...",
+            )
+        ensure_deno_runtime(auto_download=True)
+
         self.base_dir.mkdir(parents=True, exist_ok=True)
         total = len(req.tracks)
-        is_single = total == 1
-        job_dir = (
-            self.base_dir
-            if is_single
-            else Path(tempfile.mkdtemp(prefix=f"nd_{job_id}_", dir=str(self.base_dir)))
-        )
+        job_dir = self.base_dir
         produced_files: list[Path] = []
 
         for idx, meta in enumerate(req.tracks):
@@ -1348,10 +1542,16 @@ class DownloadManager:
 
             produced_files.append(audio_file)
 
+        self._job_sizes[job_id] = sum(p.stat().st_size for p in produced_files if p.exists())
         if len(produced_files) == 1:
             return produced_files[0]
 
-        zip_path = self.base_dir / f"NeedleDrop_{len(produced_files)}_tracks_{job_id[:6]}.zip"
+        if os.environ.get("NEEDLEDROP_DESKTOP_MODE") == "1":
+            return produced_files[0]
+
+        bundle_dir = get_app_paths().cache_dir / "bundles"
+        bundle_dir.mkdir(parents=True, exist_ok=True)
+        zip_path = bundle_dir / f"NeedleDrop_{len(produced_files)}_tracks_{job_id[:6]}.zip"
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
             for item in produced_files:
                 try:
@@ -1378,29 +1578,53 @@ class DownloadManager:
         ffmpeg_path: str,
         on_converting: Any,
     ) -> Path:
-        if meta.source.value.startswith("spotify") and meta.source_url:
-            from spotdl.download.downloader import Downloader
-            from spotdl.types.song import Song
+        js_opts = ensure_deno_runtime(auto_download=True)
+        is_spotify = meta.source.value.startswith("spotify")
 
-            song = Song.from_url(meta.source_url)
+        if is_spotify and meta.source_url:
+            from spotdl.download.downloader import Downloader
+
+            ensure_spotify_client()
+            song = _track_metadata_to_spotdl_song(meta)
             downloader_opts: dict[str, Any] = {
                 "format": fmt.value,
                 "output": str(dest_dir / f"{stem}.{{output-ext}}"),
                 "simple_tui": True,
                 "ffmpeg": ffmpeg_path,
+                "lyrics_providers": [],
+                "audio_providers": ["youtube-music", "youtube"],
+                "overwrite": "force",
             }
             if bitrate and bitrate != "auto":
                 downloader_opts["bitrate"] = bitrate
             downloader = Downloader(downloader_opts)  # type: ignore[arg-type]
-            on_converting()
-            _, path = downloader.download_song(song)
-            if path is None or not Path(path).exists():
-                raise RuntimeError(f"spotDL could not download '{meta.title}'.")
-            return Path(path)
+            try:
+                on_converting()
+                _, path = downloader.download_song(song)
+                if path is not None and Path(path).exists():
+                    return Path(path)
+                logger.warning(
+                    "spotDL returned no file for '%s'; falling back to yt-dlp search.",
+                    meta.title,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "spotDL failed for '%s' (%s); falling back to yt-dlp search.",
+                    meta.title,
+                    exc,
+                )
+            finally:
+                loop = getattr(downloader, "loop", None)
+                if loop is not None and not loop.is_running() and not loop.is_closed():
+                    loop.close()
 
         import yt_dlp
 
-        target_url = meta.source_url or f"ytsearch1:{' '.join(meta.artists)} {meta.title}"
+        if is_spotify or not meta.source_url:
+            target_url = f"ytsearch1:{' '.join(meta.artists)} {meta.title}".strip()
+        else:
+            target_url = meta.source_url
+
         out_tmpl = str(dest_dir / f"{stem}.%(ext)s")
         postprocessor: dict[str, Any] = {
             "key": "FFmpegExtractAudio",
@@ -1418,6 +1642,7 @@ class DownloadManager:
             "quiet": True,
             "no_warnings": True,
             "postprocessors": [postprocessor],
+            **js_opts,
         }
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([target_url])

@@ -27,12 +27,34 @@ hiddenimports = [
     "clr",
     "webview.platforms.winforms",
     "webview.platforms.edgechromium",
+    "_cffi_backend",
 ]
 
 # Bundle imageio-ffmpeg static FFmpeg executable so users need zero manual setup
 datas += collect_data_files("imageio_ffmpeg")
 
-for pkg in ("spotdl", "yt_dlp", "mutagen", "syncedlyrics", "webview", "pythonnet", "clr_loader"):
+# Core runtime packages (fail the build loudly if any required package fails to collect)
+for pkg in (
+    "spotdl",
+    "yt_dlp",
+    "ytmusicapi",
+    "pykakasi",
+    "text_unidecode",
+    "certifi",
+    "SpotipyFree",
+    "spotapi",
+    "curl_cffi",
+    "mutagen",
+    "syncedlyrics",
+    "webview",
+):
+    p_datas, p_bins, p_hidden = collect_all(pkg)
+    datas += p_datas
+    binaries += p_bins
+    hiddenimports += p_hidden
+
+# Optional / platform-specific packages
+for pkg in ("yt_dlp_ejs", "dateutil", "validators", "pythonnet", "clr_loader"):
     try:
         p_datas, p_bins, p_hidden = collect_all(pkg)
         datas += p_datas
@@ -97,7 +119,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleDisplayName": "NeedleDrop",
             "CFBundleName": "NeedleDrop",
-            "CFBundleShortVersionString": "0.2.0",
+            "CFBundleShortVersionString": "0.2.1",
             "NSHighResolutionCapable": True,
         },
     )

@@ -42,20 +42,31 @@ def _default_downloader(
     from spotdl.download.downloader import Downloader
     from spotdl.types.song import Song
 
+    from needledrop.downloader import ensure_spotify_client
+
     if not track.source_url:
         raise ProviderError(f"Missing Spotify source_url for '{track.title}'.")
+    ensure_spotify_client()
     song = Song.from_url(track.source_url)
     opts: dict[str, Any] = {
         "format": fmt.value,
         "output": str(dest_dir / f"{stem}.{{output-ext}}"),
         "simple_tui": True,
+        "lyrics_providers": [],
+        "audio_providers": ["youtube-music", "youtube"],
+        "overwrite": "force",
     }
     if ffmpeg_path:
         opts["ffmpeg"] = ffmpeg_path
     if bitrate and bitrate != "auto":
         opts["bitrate"] = bitrate
     downloader = Downloader(opts)  # type: ignore[arg-type]
-    _, path = downloader.download_song(song)
+    try:
+        _, path = downloader.download_song(song)
+    finally:
+        loop = getattr(downloader, "loop", None)
+        if loop is not None and not loop.is_running() and not loop.is_closed():
+            loop.close()
     if path is None or not Path(path).exists():
         raise ProviderError(f"spotDL could not download '{track.title}'.")
     return Path(path)
