@@ -57,6 +57,7 @@ dependencies = [
 desktop = [
     "pywebview>=5.3",
     "pyinstaller>=6.11.1",
+    "pillow>=10.0.0",
 ]
 
 [project.urls]
@@ -71,6 +72,7 @@ needledrop-app = "needledrop.desktop:main"
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.0,<3",
     "pytest>=8.3.3,<10",
     "pytest-mock>=3.14.0,<4",
     "pyfakefs>=5.7.1,<6",

@@ -28,7 +28,7 @@ hiddenimports = [
 # Bundle imageio-ffmpeg static FFmpeg executable so users need zero manual setup
 datas += collect_data_files("imageio_ffmpeg")
 
-for pkg in ("spotdl", "yt_dlp", "mutagen", "syncedlyrics", "webview"):
+for pkg in ("spotdl", "yt_dlp", "mutagen", "syncedlyrics", "webview", "pythonnet", "clr_loader"):
     try:
         p_datas, p_bins, p_hidden = collect_all(pkg)
         datas += p_datas
@@ -38,6 +38,7 @@ for pkg in ("spotdl", "yt_dlp", "mutagen", "syncedlyrics", "webview"):
         pass
 
 hiddenimports += collect_submodules("spotdl")
+hiddenimports += collect_submodules("needledrop")
 
 icon_file = str(
     ROOT / "packaging" / "icons" / ("needledrop.ico" if sys.platform == "win32" else "needledrop.png")

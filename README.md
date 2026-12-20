@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/needledrop-banner.jpg" alt="NeedleDrop — Lossless Spotify & YouTube Downloads" width="100%">
+<img src="docs/assets/needledrop-banner.jpg" alt="NeedleDrop — Multi-Provider Lossless Audio & Picard Metadata Studio" width="100%">
 
 <br><br>
 
@@ -8,17 +8,18 @@
 
 # NeedleDrop
 
-**Drop a Spotify or YouTube link. Keep every bit and every tag.**
+**Drop a link. Keep every bit and every tag.**
 
-*An open-source, standalone desktop & web app for downloading music from Spotify and YouTube without losing audio quality or metadata — with **FFmpeg, spotDL, yt-dlp, and Mutagen bundled right inside**.*
+*An open-source, privacy-first desktop & web studio for multi-provider lossless downloads (Spotify, Apple Music, Amazon Music, YouTube & more) with **MusicBrainz Picard-compatible metadata**, synced lyrics, and **FFmpeg, spotDL, yt-dlp, and Mutagen bundled right inside**.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-d4461d?style=flat-square)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-181715?style=flat-square&logo=python&logoColor=f2efe8)](pyproject.toml)
-[![Built on spotDL](https://img.shields.io/badge/Engine-spotDL%20v4-167c3d?style=flat-square&logo=spotify&logoColor=white)](https://github.com/spotdl/spotify-downloader)
+[![Multi-Provider](https://img.shields.io/badge/Providers-Spotify%20%C2%B7%20Apple%20%C2%B7%20Amazon%20%C2%B7%20YT%20%2B-167c3d?style=flat-square)](#multi-provider-support--auth-matrix)
+[![Picard Tags](https://img.shields.io/badge/Metadata-Picard%20Compatible-181715?style=flat-square)](#metadata-preservation-matrix-picard-compatible)
 [![FFmpeg Bundled](https://img.shields.io/badge/FFmpeg-Bundled-d4461d?style=flat-square)](#download-desktop-app)
-[![Metadata: Mutagen](https://img.shields.io/badge/Tags-Cover%20Art%20%2B%20Lyrics%20%2B%20ISRC-181715?style=flat-square)](#metadata-preservation-matrix)
+[![Privacy-First](https://img.shields.io/badge/Privacy-Zero%20Telemetry-2e6f40?style=flat-square)](#security--privacy)
 
-[Download App](#download-desktop-app) · [App Showcase](#app-showcase) · [Features](#features) · [How It Works](#how-it-works) · [Build from Source](#build-or-run-from-source) · [Credits](#credits--upstream)
+[Download App](#download-desktop-app) · [App Showcase](#app-showcase) · [Features](#features) · [How It Works](#how-it-works) · [Providers](#multi-provider-support--auth-matrix) · [Metadata](#metadata-preservation-matrix-picard-compatible) · [Security](#security--privacy) · [CLI](#configuration-secrets--cli) · [Build](#build-or-run-from-source) · [Credits](#credits--upstream)
 
 </div>
 
@@ -30,36 +31,59 @@ No Python install. No terminal commands. No hunting down FFmpeg. **Everything is
 
 | Platform | Installer | Bundled Prerequisites |
 | :--- | :--- | :--- |
-| **Windows (x64)** | [NeedleDrop-Setup-Windows-x64.exe](https://github.com/MrRykon/needledrop/releases/latest) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, Desktop shortcut |
-| **macOS** | [NeedleDrop-macOS.dmg](https://github.com/MrRykon/needledrop/releases/latest) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, `.app` bundle |
-| **Linux (x64)** | [NeedleDrop-Linux-x64](https://github.com/MrRykon/needledrop/releases/latest) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, `.desktop` entry |
+| **Windows (x64)** | [NeedleDrop-Setup-Windows-x64.exe](https://github.com/MrRykon/needledrop/releases/latest/download/NeedleDrop-Setup-Windows-x64.exe) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, Picard tag support, Desktop shortcut |
+| **macOS** | [NeedleDrop-macOS.dmg](https://github.com/MrRykon/needledrop/releases/latest/download/NeedleDrop-macOS.dmg) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, Picard tag support, `.app` bundle |
+| **Linux (x64)** | [NeedleDrop-Linux-x64.tar.gz](https://github.com/MrRykon/needledrop/releases/latest/download/NeedleDrop-Linux-x64.tar.gz) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, Picard tag support, `.desktop` entry |
 
-> Push a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or trigger the **Release Desktop App** GitHub Action to build all three installers automatically in CI.
+> [Browse all releases & release notes](https://github.com/MrRykon/needledrop/releases/latest) · Push a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or trigger the **Release Desktop App** GitHub Action to build all three installers automatically in CI.
 
 ---
 
 ## App Showcase
 
-### Branded Launch Loading Screen
-*Matte obsidian startup canvas with animated spinning vinyl grooves, vermilion stylus needle-drop, and live prerequisite verification.*
+### Launch Screen & First-Run Setup Wizard
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/needledrop-splash.png" alt="NeedleDrop Branded Launch Loading Screen" width="100%">
+      <br><sub><strong>Branded Launch Loading Screen</strong> — Matte-obsidian canvas with animated spinning vinyl grooves, vermilion stylus, and live prerequisite verification.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/needledrop-setup.png" alt="NeedleDrop First-Run Setup Wizard" width="100%">
+      <br><sub><strong>First-Run Setup Wizard</strong> — Verifies bundled <code>spotDL</code>, <code>yt-dlp</code>, <code>FFmpeg</code>, and <code>Mutagen</code> automatically before choosing format, library folder, and theme.</sub>
+    </td>
+  </tr>
+</table>
+
+### Main Studio Workspace & MusicBrainz Tag Editor
+*Single & batch drop bar, metadata inspector with live lossless size estimation, preserved-tag checklist, and inline tag editor featuring one-click **Enrich via MusicBrainz** and batch metadata apply.*
 
 <div align="center">
-  <img src="docs/assets/needledrop-splash.png" alt="NeedleDrop Branded Loading Screen" width="90%">
+  <img src="docs/assets/needledrop-ui.png" alt="NeedleDrop Main Studio Workspace and Inline MusicBrainz Tag Editor" width="100%">
 </div>
 
-### First-Run Installation & Setup Wizard
-*Checks all bundled components automatically, lets you pick lossless audio format, Music Library folder, `.lrc` lyrics export, and light/dark theme.*
+### Dark Studio Theme & Synced Lyrics Preview
+*Adaptive matte-obsidian dark theme with synchronized `.lrc` lyrics preview, optional sidecar `.lrc` export, track filtering, and album batch selection.*
 
 <div align="center">
-  <img src="docs/assets/needledrop-setup.png" alt="NeedleDrop First-Run Setup Wizard" width="90%">
+  <img src="docs/assets/needledrop-dark.png" alt="NeedleDrop Dark Studio Theme with Synced Lyrics Preview and Tracklist" width="100%">
 </div>
 
-### Main Studio Workspace
-*Universal single & batch drop bar, metadata inspector, inline tag editor, synced lyrics preview, and Library & History view.*
+### Studio Settings & Library, History + Audio Mini-Player
 
-<div align="center">
-  <img src="docs/assets/needledrop-ui.png" alt="NeedleDrop Web and Desktop UI" width="100%">
-</div>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/needledrop-settings.png" alt="NeedleDrop Studio Settings Modal with MusicBrainz Picard and EBU R128" width="100%">
+      <br><sub><strong>Studio Settings (Dark Theme)</strong> — Theme override, default format &amp; bitrate, folder organization, live filename template preview, EBU R128 loudness normalization, and opt-in MusicBrainz Picard auto-enrichment.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/needledrop-library.png" alt="NeedleDrop Library and History View with Docked Audio Mini-Player" width="100%">
+      <br><sub><strong>Library &amp; History + Mini-Player</strong> — Stats dashboard, search &amp; format filters, embedded tag inspector, <code>.m3u</code> export, and active docked audio preview player with live equalizer.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -67,27 +91,35 @@ No Python install. No terminal commands. No hunting down FFmpeg. **Everything is
 
 - **Real Desktop App Window** — Built on `pywebview` with native OS folder picker, file manager reveal, custom vinyl-and-vermilion icon, and zero console window.
 - **Zero-Setup Bundled Prerequisites** — Ships with `imageio-ffmpeg` (plus automatic system FFmpeg detection), `spotDL`, `yt-dlp`, `Mutagen`, and `syncedlyrics`.
-- **Branded Loading Screen & Setup Wizard** — Smooth animated startup sequence and 3-step first-run onboarding verifying every component live.
-- **Single Link & Batch Paste Mode** — Drop a single Spotify/YouTube link or paste dozens of URLs at once (one per line) to queue them together.
-- **Zero-Loss Metadata Tagging** — Inspect and edit Title, Artist, Album, Year, Track #, and Genre inline before `Mutagen` writes cover art, `ISRC`, and tags into the file header.
-- **Synced Lyrics Preview & Sidecar `.lrc`** — Preview synchronized lyrics right inside the Metadata Inspector and optionally export `.lrc` files beside each track.
-- **Library & History + Audio Mini-Player** — Keep a persistent history of downloaded tracks with a docked audio preview player and one-click folder access.
-- **Adaptive Light & Dark Studio Themes** — Honors OS preference automatically with a 3-state override (`System` / `Light` / `Dark`) and `Ctrl/Cmd + ,` shortcut.
+- **Multi-Provider Adapter Architecture & Playlist Conversion** — Decoupled adapters for Spotify, Apple Music, Amazon Music (including `.amz` descriptors), YouTube, YT Music, SoundCloud, Bandcamp, Qobuz, Tidal, and Deezer, plus cross-platform `.m3u` / `.json` / `.txt` playlist conversion via ISRC and `rapidfuzz` matching.
+- **MusicBrainz Picard-Compatible Metadata & Cover Art Archive** — Clean MIT-licensed tag mapping across FLAC, MP3, WAV, M4A, ALAC, AAC, and OPUS (`UFID`, `TXXX`, `TPE2`, `TPUB`, `TRCK`/`TPOS` totals, `ISRC`, and MBIDs), opt-in MusicBrainz WS/2 enrichment (ISRC first, fuzzy fallback, 1 req/s rate limit), and direct launcher support for the local Picard desktop app.
+- **Single, Batch, Drag-and-Drop & `.txt`/`.m3u` Import** — Drop a single URL/search phrase, paste dozens of links at once, or import `.txt` / `.m3u` / `.m3u8` files to queue tracks together.
+- **Smart Library Organization & Pipeline Reliability** — Live filename template preview (`{artists}`, `{title}`, `{album}`, `{year}`, `{track_number}`), folder layouts (`flat`, `artist`, `album`, `artist_album`), concurrent downloads with exponential backoff, SQLite deduplication cache, and optional FFmpeg EBU R128 (`-14 LUFS`) loudness normalization.
+- **Synced Lyrics Preview & Sidecar `.lrc`** — Preview timestamped lyrics directly inside the Metadata Inspector and optionally export `.lrc` files beside each track.
+- **Library, History, Embedded Tag Inspector & Audio Mini-Player** — Browse downloaded tracks with stats, search, format filters, sorting, `.m3u` export, one-click Mutagen header inspection, and a docked audio preview player.
+- **Adaptive Light & Dark Studio Themes + Keyboard Shortcuts** — Honors OS color preference automatically with a 3-state override (`System` / `Light` / `Dark`), `?` shortcuts overlay, and `Ctrl/Cmd + ,` Settings shortcut.
+- **Hardened Privacy-First Security** — Loopback-only CORS, SSRF-guarded cover art fetches with a 10 MB cap, `no-referrer` policy, `0600` credential storage, secret-redacted JSON logs, safe subprocess execution without `shell=True`, zero telemetry, and no DRM bypass logic.
 
 ---
 
 ## How It Works
 
 ```mermaid
-flowchart LR
-    A["Spotify or YouTube Link(s)"] --> B["NeedleDrop Desktop App"]
-    B --> C{"Source Classifier"}
-    C -->|Spotify URL / URI| D["spotDL Metadata Engine"]
-    C -->|YouTube / Search| E["yt-dlp Extractor"]
-    D --> F["Bundled FFmpeg Transcode"]
-    E --> F
-    F --> G["Mutagen Tagger<br/>(Art · Tags · ISRC · Lyrics)"]
-    G --> H["FLAC / WAV / OPUS / M4A / MP3<br/>+ Library & Mini-Player"]
+flowchart TD
+    A["URLs, .amz Files, .m3u/.txt Playlists, or Search"] --> B["NeedleDrop Studio UI / CLI"]
+    B --> C{"Provider Registry"}
+    C -->|"spotify"| D1["Spotify Adapter (spotDL)"]
+    C -->|"apple_music"| D2["Apple Music Adapter (iTunes Lookup / external CLI)"]
+    C -->|"amazon_music"| D3["Amazon Music Adapter (.amz XML / external CLI)"]
+    C -->|"multi_provider"| D4["Multi-Provider Adapter (yt-dlp / external CLI)"]
+    D1 --> E["Pipeline Runner (Concurrency, Backoff, SQLite Dedup)"]
+    D2 --> E
+    D3 --> E
+    D4 --> E
+    E --> F["Opt-in MusicBrainz WS/2 + Cover Art Archive"]
+    F --> G["Bundled FFmpeg (Transcode + Optional EBU R128)"]
+    G --> H["Picard-Compatible Mutagen Tagger"]
+    H --> I["FLAC / ALAC / WAV / OPUS / M4A / MP3 + .lrc + Library"]
 ```
 
 ---
@@ -97,26 +129,105 @@ flowchart LR
 | Format | Container / Codec | Quality Profile | Best For |
 | :--- | :--- | :--- | :--- |
 | **`FLAC`** *(default)* | Free Lossless Audio Codec | Lossless, bit-accurate container | Archiving, hi-fi players, Plex/Jellyfin |
+| **`ALAC`** | Apple Lossless in `.m4a` | Lossless, native Apple container | Apple Music / Finder / iOS |
 | **`WAV`** | Uncompressed PCM | Lossless, zero compression | Audio editing, DAWs, CD burning |
 | **`OPUS`** | Ogg Opus | Transparent VBR | Modern streaming, compact libraries |
-| **`M4A`** | MP4 / AAC | High-efficiency AAC | Apple Music / iOS / macOS |
+| **`AAC` / `M4A`** | MP4 / AAC | High-efficiency AAC | Apple devices & modern mobile players |
 | **`MP3`** | MPEG-1 Layer III | Up to 320 kbps CBR/VBR | Universal car & hardware compatibility |
 
 ---
 
-## Metadata Preservation Matrix
+## Multi-Provider Support & Auth Matrix
 
-| Metadata Field | FLAC (Vorbis) | MP3 (ID3v2.4) | M4A (MP4 Atoms) | OPUS (Vorbis) | WAV (ID3v2.4) |
+NeedleDrop uses decoupled adapters (`needledrop/providers/`) behind a common `ProviderAdapter` interface. **NeedleDrop does not bundle DRM bypass logic**—when a platform requires a subscription, session cookies, or prior purchases, explicit `external_cli` mode delegates to tools you install yourself.
+
+| Adapter | Platforms | Public Links (`metadata_fallback`) | Direct / Authenticated (`authenticated_direct` / `external_cli`) | Requirements & Reference Projects |
+| :--- | :--- | :---: | :---: | :--- |
+| **`spotify`** | Spotify tracks, albums, playlists, artists | Yes (`spotDL` + match) | Optional API creds (`NEEDLEDROP_SPOTIFY_CLIENT_ID` / `CLIENT_SECRET`) | Public links work with **no login**. Built on `spotDL`. |
+| **`apple_music`** | Apple Music songs, albums, playlists | Songs & albums (iTunes Lookup API + match) | Playlists / ALAC / AAC via `external_cli` | Direct mode requires **Apple Music subscription + cookies** (`NEEDLEDROP_APPLE_MUSIC_COOKIES_PATH`) and local [`gamdl`](https://github.com/glomatico/gamdl) or [`apple-music-downloader`](https://github.com/zhaarey/apple-music-downloader). |
+| **`amazon_music`** | Amazon Music URLs & `.amz` descriptors | Parses `.amz` XML / ASIN + match | `.amz` via `clamz`; URLs via `lucidadl` / `lucida-flow` | `.amz` direct download requires **prior Amazon MP3 purchases** + local [`clamz`](https://github.com/wlevine/clamz). Catalog URLs delegate to [`lucidadl`](https://github.com/Jude-A/lucidadl) or [`lucida-flow`](https://github.com/ryanlong1004/lucida-flow). |
+| **`multi_provider`** | YouTube, YT Music, SoundCloud, Bandcamp, Qobuz, Tidal, Deezer | YouTube, SoundCloud, Bandcamp, search (`yt-dlp`) | Qobuz / Tidal / Deezer via `external_cli` | Qobuz, Tidal, and Deezer direct lossless require **active subscription + token** (`NEEDLEDROP_<SERVICE>_TOKEN`) and local [`streamrip`](https://github.com/nathom/streamrip) (`rip`) or [`mdl`](https://github.com/labithiotis/mdl). |
+
+> See [docs/migration-plan.md](docs/migration-plan.md) for the full 6-PR phased migration roadmap and architecture diagram.
+
+---
+
+## Metadata Preservation Matrix (Picard-Compatible)
+
+NeedleDrop writes MusicBrainz Picard-compatible tags via `Mutagen` across all supported containers (clean MIT implementation following the public [Picard Tag Mapping](https://picard-docs.musicbrainz.org/en/latest/appendices/tag_mapping.html) specification — **no GPL-2.0 source code is copied from `metabrainz/picard`**).
+
+| Metadata Field | FLAC (Vorbis) | MP3 (ID3v2.4) | M4A / ALAC / AAC (MP4) | OPUS (Vorbis) | WAV (ID3v2.4) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Title** | `title` | `TIT2` | `©nam` | `title` | `TIT2` |
 | **Artist(s)** | `artist` | `TPE1` | `©ART` | `artist` | `TPE1` |
+| **Album Artist** | `albumartist` | `TPE2` | `aART` | `albumartist` | `TPE2` |
 | **Album** | `album` | `TALB` | `©alb` | `album` | `TALB` |
 | **Year / Date** | `date` | `TDRC` | `©day` | `date` | `TDRC` |
-| **Track Number** | `tracknumber` | `TRCK` | `trkn` | `tracknumber` | `TRCK` |
+| **Track / Total** | `tracknumber` / `tracktotal` | `TRCK` (`n/total`) | `trkn` | `tracknumber` / `tracktotal` | `TRCK` (`n/total`) |
+| **Disc / Total** | `discnumber` / `disctotal` | `TPOS` (`n/total`) | `disk` | `discnumber` / `disctotal` | `TPOS` (`n/total`) |
 | **Genre** | `genre` | `TCON` | `©gen` | `genre` | `TCON` |
-| **ISRC** | `isrc` | `TSRC` | `----:ISRC` | `isrc` | `TSRC` |
+| **Label** | `label` | `TPUB` | `----:com.apple.iTunes:LABEL` | `label` | `TPUB` |
+| **ISRC** | `isrc` | `TSRC` | `----:com.apple.iTunes:ISRC` | `isrc` | `TSRC` |
+| **MusicBrainz Recording ID** | `musicbrainz_trackid` | `UFID:http://musicbrainz.org` | `----:com.apple.iTunes:MusicBrainz Track Id` | `musicbrainz_trackid` | `UFID:http://musicbrainz.org` |
+| **MusicBrainz Album / Artist / RG ID** | `musicbrainz_*id` | `TXXX:MusicBrainz * Id` | `----:com.apple.iTunes:MusicBrainz * Id` | `musicbrainz_*id` | `TXXX:MusicBrainz * Id` |
 | **Album Cover Art** | `PICTURE` block | `APIC` (Type 3) | `covr` | `metadata_block_picture` | `APIC` (Type 3) |
 | **Lyrics** | `lyrics` | `USLT` | `©lyr` | `lyrics` | `USLT` |
+
+> **Opt-in enrichment:** MusicBrainz WS/2 lookups (ISRC first, fuzzy `rapidfuzz` fallback, rate-limited to 1 req/s, plus [Cover Art Archive](https://coverartarchive.org/) `front-500` cover URLs) are **disabled by default** (`enrich_musicbrainz: false`) so NeedleDrop sends no unsolicited external metadata requests unless you enable it in Settings, the Tag Editor, or via `--picard` / `--enrich`. If you have the desktop MusicBrainz Picard app installed, you can also open downloaded tracks directly in it with `needledrop tag --open-in-picard`.
+
+---
+
+## Security & Privacy
+
+- **Loopback-only CORS** — The local API allows origins matching `http(s)://localhost(:port)` and `http(s)://127.0.0.1(:port)` only (no wildcard `*`).
+- **SSRF & size guards** — Remote cover art fetches validate public `http`/`https` URLs (`is_safe_public_http_url` blocks `localhost`, `*.local`, loopback, private, link-local, multicast, reserved, and unspecified IPs) and enforce a **10 MB streaming cap**.
+- **Referrer & telemetry policy** — `web/index.html` sets `<meta name="referrer" content="no-referrer">`. NeedleDrop includes **zero analytics, telemetry, or tracking**.
+- **Safe subprocess execution** — External CLI adapters and `open_in_picard` run without `shell=True`, reject arguments starting with `-` (argument-injection guard), and apply explicit timeouts.
+- **Protected credentials & logs** — Secrets are stored in `credentials.json` with `0600` POSIX permissions (env vars take precedence) and structured JSON logs redact sensitive keys.
+- **Opt-in metadata & no DRM bypass** — MusicBrainz lookups are opt-in, and NeedleDrop contains no malware, obfuscated loaders, or DRM decryption/bypass code.
+- **License hygiene** — Clean MIT-licensed implementation; no GPL-2.0 source code is copied from `metabrainz/picard`.
+
+---
+
+## Configuration, Secrets & CLI
+
+NeedleDrop stores configuration, credentials, cache, and history in standard OS locations via `platformdirs`:
+
+| Data | Linux / CachyOS / Arch (XDG) | macOS | Windows |
+| :--- | :--- | :--- | :--- |
+| **Config & Secrets** | `$XDG_CONFIG_HOME/needledrop/` (`~/.config/needledrop/`) | `~/Library/Application Support/needledrop/` | `%APPDATA%\needledrop\` |
+| **Dedup Cache (SQLite)** | `$XDG_CACHE_HOME/needledrop/dedup.sqlite3` | `~/Library/Caches/needledrop/dedup.sqlite3` | `%LOCALAPPDATA%\needledrop\Cache\dedup.sqlite3` |
+| **History & Logs** | `$XDG_DATA_HOME/needledrop/` (`~/.local/share/needledrop/`) | `~/Library/Application Support/needledrop/` | `%LOCALAPPDATA%\needledrop\` |
+
+Secrets live in `credentials.json` (`0600` on POSIX) and are overridden by `NEEDLEDROP_<PROVIDER>_<KEY>` environment variables. Legacy files under `~/.needledrop/` migrate automatically on first run. Override directories with `NEEDLEDROP_CONFIG_DIR`, `NEEDLEDROP_CACHE_DIR`, or `NEEDLEDROP_DATA_DIR`.
+
+### CLI Subcommands
+
+```bash
+# Default: launch the web UI (backwards compatible)
+python -m needledrop --port 8000 --open
+
+# List registered provider adapters, modes & auth requirements
+python -m needledrop providers --json
+
+# Show resolved XDG config, cache, data & log paths
+python -m needledrop config paths
+
+# Inspect a Spotify / Apple Music / Amazon / .amz / YouTube target
+python -m needledrop inspect "https://music.apple.com/us/album/example/123456" --json
+
+# Dry-run download with structured JSON logs, concurrency, and optional MusicBrainz enrichment
+python -m needledrop --log-format json download "https://open.spotify.com/track/..." --format flac --picard --dry-run
+
+# Inspect, enrich via MusicBrainz, or open local audio files in MusicBrainz Picard
+python -m needledrop tag song.flac --enrich --dry-run --json
+python -m needledrop tag song.flac --open-in-picard
+
+# Convert a playlist (.m3u/.json/.txt) against a target catalog JSON (ISRC + fuzzy matching)
+python -m needledrop convert-playlist source.m3u --target-catalog catalog.json --output matched.m3u
+```
+
+**Exit codes:** `0` OK · `1` General error · `2` Usage error · `3` Auth/session required · `4` Network/rate-limit error · `5` Missing external CLI dependency · `6` Partial batch failure.
 
 ---
 
@@ -143,10 +254,10 @@ python -m needledrop --open
 - **macOS**: `./packaging/macos/build_dmg.sh`
 - **Linux**: `./packaging/linux/build_appimage.sh`
 
-### Run Tests
+### Run Tests (100% Offline in CI)
 
 ```bash
-pytest --noconftest tests/test_needledrop.py -v
+uv run --with httpx2 pytest tests/test_needledrop.py tests/test_providers_architecture.py tests/test_picard_and_security.py -v
 ```
 
 ### Upstream `spotdl` CLI
@@ -163,12 +274,20 @@ spotdl download https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT --format f
 
 ```text
 needledrop/
-├── needledrop/                 # Backend, bundled FFmpeg, desktop launcher & API
+├── needledrop/                 # Backend, providers, metadata, pipeline, config, desktop & API
+│   ├── __main__.py             # Unified CLI (serve, inspect, download, tag, convert-playlist, providers, config)
 │   ├── desktop.py              # Native pywebview app + OS folder picker bridge
-│   ├── downloader.py           # Classifier, FFmpeg resolver, Mutagen tagger & history
-│   ├── models.py               # Pydantic v2 schemas
-│   └── server.py               # FastAPI REST/SSE API & static app host
-├── web/                        # Studio UI (splash screen, setup wizard, app shell)
+│   ├── downloader.py           # Legacy pipeline, FFmpeg resolver, SSRF guard, Mutagen tagger & history
+│   ├── models.py               # Pydantic v2 schemas (SourceType, AudioFormat, ExitCode, ...)
+│   ├── server.py               # FastAPI REST/SSE API (loopback CORS, /api/metadata/enrich, ...)
+│   ├── config/                 # XDG paths, ConfigStore, SecretsStore (0600) & JSON logging
+│   ├── metadata/               # MusicBrainz WS/2 enricher & Picard launcher (clean MIT code)
+│   ├── providers/              # Decoupled adapters (spotify, apple_music, amazon_music, multi_provider)
+│   └── pipeline/               # Concurrent runner, backoff, SQLite dedup, FFmpeg converter & playlist matcher
+├── docs/
+│   ├── assets/                 # Hero banner, app icon, splash, setup, light/dark UI, settings & library screenshots
+│   └── migration-plan.md       # Phased PR roadmap & architecture diagram
+├── web/                        # Studio UI (splash screen, setup wizard, app shell, themes & mini-player)
 ├── packaging/
 │   ├── generate_brand_assets.py # 4x AA icon & installer bitmap generator
 │   ├── icons/                  # needledrop.png & multi-size needledrop.ico
@@ -179,13 +298,20 @@ needledrop/
 ├── .github/workflows/
 │   └── release-app.yml         # CI matrix publishing Windows/macOS/Linux installers
 ├── spotdl/                     # Upstream spotDL engine (MIT)
-└── tests/test_needledrop.py
+└── tests/
+    ├── test_needledrop.py
+    ├── test_providers_architecture.py
+    └── test_picard_and_security.py
 ```
 
 ---
 
 ## Credits & Upstream
 
-NeedleDrop is built directly on **[spotDL/spotify-downloader](https://github.com/spotdl/spotify-downloader)** (MIT License), alongside [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Mutagen](https://github.com/quodlibet/mutagen), [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg), [FFmpeg](https://ffmpeg.org/), [FastAPI](https://fastapi.tiangolo.com/), and [pywebview](https://pywebview.flowrl.com/).
+NeedleDrop is built directly on **[spotDL/spotify-downloader](https://github.com/spotdl/spotify-downloader)** (MIT License), alongside [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Mutagen](https://github.com/quodlibet/mutagen), [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg), [FFmpeg](https://ffmpeg.org/), [FastAPI](https://fastapi.tiangolo.com/), [platformdirs](https://github.com/tox-dev/platformdirs), [rapidfuzz](https://github.com/rapidfuzz/RapidFuzz), and [pywebview](https://pywebview.flowrl.com/).
+
+Metadata enrichment and cross-container tag mapping follow the public [MusicBrainz Picard](https://picard.musicbrainz.org) (`metabrainz/picard`, tag mapping specification only) and [Cover Art Archive](https://coverartarchive.org/) specifications.
+
+Multi-provider architecture informed by [gamdl](https://github.com/glomatico/gamdl), [apple-music-downloader](https://github.com/zhaarey/apple-music-downloader), [lucidadl](https://github.com/Jude-A/lucidadl), [lucida-flow](https://github.com/ryanlong1004/lucida-flow), [clamz](https://github.com/wlevine/clamz), [mdl](https://github.com/labithiotis/mdl), and [streamrip](https://github.com/nathom/streamrip).
 
 Licensed under the **MIT License** — see [LICENSE](LICENSE).

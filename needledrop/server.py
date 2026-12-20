@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -14,6 +15,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from needledrop import __version__
+from needledrop.config.paths import get_app_paths, migrate_legacy_file
 from needledrop.downloader import (
     DownloadManager,
     clear_history,
@@ -22,26 +24,35 @@ from needledrop.downloader import (
     fetch_lyrics_preview,
     inspect_url,
     load_history,
+    read_embedded_tags,
     resolve_ffmpeg_path,
     sanitize_filename,
 )
+from needledrop.metadata import PicardMetadataEnricher, find_picard_binary
 from needledrop.models import (
+    AudioTagsResponse,
     BatchInspectRequest,
     BatchInspectResponse,
     DownloadRequest,
+    EnrichMetadataResponse,
     HistoryEntry,
     InspectRequest,
     InspectResponse,
     JobStatus,
     LyricsRequest,
     LyricsResponse,
+    ProviderCapabilities,
+    TrackMetadata,
     UserSettings,
 )
+from needledrop.providers.registry import create_default_registry
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 WEB_DIR = ROOT_DIR / "web"
 ICONS_DIR = ROOT_DIR / "packaging" / "icons"
-SETTINGS_FILE = Path.home() / ".needledrop" / "settings.json"
+_LEGACY_SETTINGS_FILE = Path.home() / ".needledrop" / "settings.json"
+SETTINGS_FILE = get_app_paths().settings_file
+migrate_legacy_file(_LEGACY_SETTINGS_FILE, SETTINGS_FILE)
 
 app = FastAPI(
     title="NeedleDrop",
@@ -51,7 +62,8 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[],
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
@@ -114,9 +126,24 @@ async def health() -> dict[str, Any]:
         "ffmpeg_path": ffmpeg_path,
         "yt_dlp_available": _module_available("yt_dlp"),
         "mutagen_available": _module_available("mutagen"),
+        "picard_available": find_picard_binary() is not None,
         "download_dir": str(download_manager.base_dir),
         "desktop_mode": os.environ.get("NEEDLEDROP_DESKTOP_MODE") == "1",
     }
+
+
+@app.get("/api/providers", response_model=list[ProviderCapabilities])
+async def providers_endpoint() -> list[ProviderCapabilities]:
+    """Return declared capabilities and auth requirements for all registered providers."""
+    return create_default_registry().list_capabilities()
+
+
+@app.post("/api/metadata/enrich", response_model=EnrichMetadataResponse)
+async def enrich_metadata_endpoint(payload: TrackMetadata) -> EnrichMetadataResponse:
+    """Enrich track metadata via MusicBrainz WS/2 using Picard tag conventions."""
+    loop = asyncio.get_running_loop()
+    enricher = PicardMetadataEnricher()
+    return await loop.run_in_executor(None, enricher.enrich, payload)
 
 
 @app.post("/api/inspect", response_model=InspectResponse)
@@ -182,6 +209,24 @@ async def job_status_endpoint(job_id: str) -> JobStatus:
     return job
 
 
+@app.post("/api/jobs/{job_id}/cancel", response_model=JobStatus)
+async def cancel_job_endpoint(job_id: str) -> JobStatus:
+    """Cancel a queued or running download job."""
+    job = download_manager.cancel_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return job
+
+
+@app.post("/api/jobs/{job_id}/retry", response_model=JobStatus)
+async def retry_job_endpoint(job_id: str) -> JobStatus:
+    """Retry a previously submitted download job."""
+    job = download_manager.retry_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return job
+
+
 @app.get("/api/jobs/{job_id}/events")
 async def job_events_endpoint(job_id: str) -> StreamingResponse:
     """Stream Server-Sent Events with live download progress."""
@@ -198,7 +243,7 @@ async def job_events_endpoint(job_id: str) -> StreamingResponse:
             if data != last_payload:
                 yield f"data: {data}\n\n"
                 last_payload = data
-            if job.status in {"completed", "error"}:
+            if job.status in {"completed", "cancelled", "error"}:
                 break
             await asyncio.sleep(0.35)
 
@@ -259,6 +304,24 @@ async def history_audio_endpoint(entry_id: str) -> FileResponse:
     if not path.exists() or path.suffix.lower() == ".zip":
         raise HTTPException(status_code=404, detail="Audio file unavailable for inline preview.")
     return FileResponse(path=str(path))
+
+
+@app.get("/api/history/{entry_id}/tags", response_model=AudioTagsResponse)
+async def history_tags_endpoint(entry_id: str) -> AudioTagsResponse:
+    """Read embedded Mutagen metadata tags and audio specs for a history entry."""
+    entry = next((e for e in load_history() if e.id == entry_id), None)
+    if not entry or not entry.file_path:
+        raise HTTPException(status_code=404, detail="Audio entry not found.")
+    path = Path(entry.file_path)
+    if not path.exists() or path.suffix.lower() == ".zip":
+        raise HTTPException(status_code=404, detail="Audio file unavailable for tag inspection.")
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, read_embedded_tags, path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/settings", response_model=UserSettings)

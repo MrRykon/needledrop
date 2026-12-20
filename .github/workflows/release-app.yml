@@ -24,9 +24,13 @@ jobs:
       - name: Build NeedleDrop with PyInstaller
         run: pyinstaller --noconfirm --clean packaging/needledrop.spec
       - name: Compile Inno Setup installer
+        shell: pwsh
         run: |
-          choco install innosetup --yes
-          "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging/windows/needledrop.iss
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+          }
+          & $iscc packaging\windows\needledrop.iss
       - uses: actions/upload-artifact@v4
         with:
           name: NeedleDrop-Windows
@@ -72,7 +76,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: NeedleDrop-Linux
-          path: dist/installer/NeedleDrop-Linux-x64.*
+          path: dist/installer/NeedleDrop-Linux-x64.tar.gz
 
   publish-release:
     needs: [build-windows, build-macos, build-linux]

@@ -17,10 +17,18 @@ trap 'rm -rf "$STAGE_DIR"' EXIT
 cp -R dist/NeedleDrop.app "$STAGE_DIR/NeedleDrop.app"
 ln -s /Applications "$STAGE_DIR/Applications"
 
-hdiutil create \
-  -volname "NeedleDrop" \
-  -srcfolder "$STAGE_DIR" \
-  -ov -format UDZO \
-  "$DMG_PATH"
+for attempt in 1 2 3; do
+  if hdiutil create \
+    -volname "NeedleDrop" \
+    -srcfolder "$STAGE_DIR" \
+    -ov -format UDZO \
+    "$DMG_PATH"; then
+    break
+  fi
+  echo "hdiutil create failed on attempt $attempt; retrying in 3s..."
+  rm -f "$DMG_PATH"
+  sleep 3
+done
+test -f "$DMG_PATH"
 
 echo "Created macOS installer: $DMG_PATH"

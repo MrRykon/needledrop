@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import mimetypes
 import re
 import shutil
+import subprocess
 import tempfile
 import uuid
 import zipfile
@@ -27,8 +29,13 @@ from mutagen.id3 import (
     TDRC,
     TIT2,
     TPE1,
+    TPE2,
+    TPOS,
+    TPUB,
     TRCK,
     TSRC,
+    TXXX,
+    UFID,
     USLT,
     Encoding,
     ID3NoHeaderError,
@@ -38,9 +45,12 @@ from mutagen.mp4 import MP4, MP4Cover
 from mutagen.oggopus import OggOpus
 from mutagen.wave import WAVE
 
+from needledrop.config.paths import get_app_paths, migrate_legacy_file
 from needledrop.models import (
     AudioFormat,
+    AudioTagsResponse,
     DownloadRequest,
+    FolderStructure,
     HistoryEntry,
     InspectResponse,
     JobStatus,
@@ -56,7 +66,9 @@ _SPOTIFY_URI_RE = re.compile(r"^spotify:(track|album|playlist|artist):([A-Za-z0-
 _SPOTIFY_PATH_RE = re.compile(r"^/(?:intl-[a-z]{2}/)?(track|album|playlist|artist)/([A-Za-z0-9]+)")
 _LRC_TIMESTAMP_RE = re.compile(r"\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]")
 
-HISTORY_FILE = Path.home() / ".needledrop" / "history.json"
+_LEGACY_HISTORY_FILE = Path.home() / ".needledrop" / "history.json"
+HISTORY_FILE = get_app_paths().history_file
+migrate_legacy_file(_LEGACY_HISTORY_FILE, HISTORY_FILE)
 
 
 def default_library_dir() -> Path:
@@ -160,6 +172,29 @@ def render_output_stem(template: str, meta: TrackMetadata) -> str:
     except (KeyError, ValueError, IndexError):
         rendered = f"{artists_str} - {meta.title}"
     return sanitize_filename(rendered, fallback=sanitize_filename(meta.title))
+
+
+def resolve_track_dir(
+    base_dir: Path, folder_structure: FolderStructure, meta: TrackMetadata
+) -> Path:
+    """Resolve and create the target directory for a track based on folder organization."""
+    primary_artist = sanitize_filename(
+        meta.artists[0] if meta.artists else "Unknown Artist",
+        fallback="Unknown Artist",
+    )
+    album_name = sanitize_filename(meta.album or "Singles", fallback="Singles")
+
+    if folder_structure == FolderStructure.artist:
+        target = base_dir / primary_artist
+    elif folder_structure == FolderStructure.album:
+        target = base_dir / album_name
+    elif folder_structure == FolderStructure.artist_album:
+        target = base_dir / primary_artist / album_name
+    else:
+        target = base_dir
+
+    target.mkdir(parents=True, exist_ok=True)
+    return target
 
 
 def _song_to_track_metadata(song: Any, source: SourceType = SourceType.spotify_track) -> TrackMetadata:
@@ -364,19 +399,29 @@ def _guess_image_mime(data: bytes, url: Optional[str] = None) -> str:
     return "image/jpeg"
 
 
+def _set_txxx(tags: ID3, desc: str, value: str) -> None:
+    target_key = f"TXXX:{desc}"
+    if target_key in tags:
+        tags.delall(target_key)
+    tags.add(TXXX(encoding=Encoding.UTF8, desc=desc, text=value))
+
+
 def _apply_id3_frames(
     tags: ID3,
     meta: TrackMetadata,
     cover_bytes: Optional[bytes] = None,
     lyrics: Optional[str] = None,
 ) -> None:
-    """Write ID3v2.4 frames shared by MP3 and WAVE containers."""
+    """Write Picard-compatible ID3v2.4 frames shared by MP3 and WAVE containers."""
     artists_str = ", ".join(meta.artists) if meta.artists else ""
     tags.delall("TIT2")
     tags.add(TIT2(encoding=Encoding.UTF8, text=meta.title))
     if artists_str:
         tags.delall("TPE1")
         tags.add(TPE1(encoding=Encoding.UTF8, text=artists_str))
+    if meta.album_artist:
+        tags.delall("TPE2")
+        tags.add(TPE2(encoding=Encoding.UTF8, text=meta.album_artist))
     if meta.album:
         tags.delall("TALB")
         tags.add(TALB(encoding=Encoding.UTF8, text=meta.album))
@@ -385,13 +430,35 @@ def _apply_id3_frames(
         tags.add(TDRC(encoding=Encoding.UTF8, text=str(meta.year)))
     if meta.track_number:
         tags.delall("TRCK")
-        tags.add(TRCK(encoding=Encoding.UTF8, text=str(meta.track_number)))
+        trck = f"{meta.track_number}/{meta.total_tracks}" if meta.total_tracks else str(meta.track_number)
+        tags.add(TRCK(encoding=Encoding.UTF8, text=trck))
+    if meta.disc_number:
+        tags.delall("TPOS")
+        tpos = f"{meta.disc_number}/{meta.total_discs}" if meta.total_discs else str(meta.disc_number)
+        tags.add(TPOS(encoding=Encoding.UTF8, text=tpos))
     if meta.genre:
         tags.delall("TCON")
         tags.add(TCON(encoding=Encoding.UTF8, text=meta.genre))
+    if meta.label:
+        tags.delall("TPUB")
+        tags.add(TPUB(encoding=Encoding.UTF8, text=meta.label))
     if meta.isrc:
         tags.delall("TSRC")
         tags.add(TSRC(encoding=Encoding.UTF8, text=meta.isrc))
+    if meta.musicbrainz_recording_id:
+        tags.delall("UFID:http://musicbrainz.org")
+        tags.add(
+            UFID(
+                owner="http://musicbrainz.org",
+                data=meta.musicbrainz_recording_id.encode("ascii", errors="ignore"),
+            )
+        )
+    if meta.musicbrainz_album_id:
+        _set_txxx(tags, "MusicBrainz Album Id", meta.musicbrainz_album_id)
+    if meta.musicbrainz_artist_id:
+        _set_txxx(tags, "MusicBrainz Artist Id", meta.musicbrainz_artist_id)
+    if meta.musicbrainz_release_group_id:
+        _set_txxx(tags, "MusicBrainz Release Group Id", meta.musicbrainz_release_group_id)
     if lyrics:
         tags.delall("USLT")
         tags.add(USLT(encoding=Encoding.UTF8, lang="eng", desc="", text=lyrics))
@@ -409,33 +476,56 @@ def _apply_id3_frames(
         )
 
 
+def _apply_vorbis_tags(audio: Any, meta: TrackMetadata, artists_str: str, lyrics: Optional[str]) -> None:
+    audio["title"] = meta.title
+    if artists_str:
+        audio["artist"] = artists_str
+    if meta.album_artist:
+        audio["albumartist"] = meta.album_artist
+    if meta.album:
+        audio["album"] = meta.album
+    if meta.year:
+        audio["date"] = str(meta.year)
+    if meta.track_number:
+        audio["tracknumber"] = str(meta.track_number)
+    if meta.total_tracks:
+        audio["tracktotal"] = str(meta.total_tracks)
+    if meta.disc_number:
+        audio["discnumber"] = str(meta.disc_number)
+    if meta.total_discs:
+        audio["disctotal"] = str(meta.total_discs)
+    if meta.genre:
+        audio["genre"] = meta.genre
+    if meta.label:
+        audio["label"] = meta.label
+        audio["organization"] = meta.label
+    if meta.isrc:
+        audio["isrc"] = meta.isrc
+    if meta.musicbrainz_recording_id:
+        audio["musicbrainz_trackid"] = meta.musicbrainz_recording_id
+    if meta.musicbrainz_album_id:
+        audio["musicbrainz_albumid"] = meta.musicbrainz_album_id
+    if meta.musicbrainz_artist_id:
+        audio["musicbrainz_artistid"] = meta.musicbrainz_artist_id
+    if meta.musicbrainz_release_group_id:
+        audio["musicbrainz_releasegroupid"] = meta.musicbrainz_release_group_id
+    if lyrics:
+        audio["lyrics"] = lyrics
+
+
 def embed_metadata(
     file_path: Path,
     meta: TrackMetadata,
     cover_bytes: Optional[bytes] = None,
     lyrics: Optional[str] = None,
 ) -> None:
-    """Embed full metadata, album art, ISRC, and lyrics into an audio file via Mutagen."""
+    """Embed Picard-compatible metadata, album art, ISRC, MBIDs, and lyrics via Mutagen."""
     ext = file_path.suffix.lower()
     artists_str = ", ".join(meta.artists) if meta.artists else ""
 
     if ext == ".flac":
         audio = FLAC(str(file_path))
-        audio["title"] = meta.title
-        if artists_str:
-            audio["artist"] = artists_str
-        if meta.album:
-            audio["album"] = meta.album
-        if meta.year:
-            audio["date"] = str(meta.year)
-        if meta.track_number:
-            audio["tracknumber"] = str(meta.track_number)
-        if meta.genre:
-            audio["genre"] = meta.genre
-        if meta.isrc:
-            audio["isrc"] = meta.isrc
-        if lyrics:
-            audio["lyrics"] = lyrics
+        _apply_vorbis_tags(audio, meta, artists_str, lyrics)
         if cover_bytes:
             pic = Picture()
             pic.type = 3
@@ -466,16 +556,38 @@ def embed_metadata(
         mp4["\xa9nam"] = [meta.title]
         if artists_str:
             mp4["\xa9ART"] = [artists_str]
+        if meta.album_artist:
+            mp4["aART"] = [meta.album_artist]
         if meta.album:
             mp4["\xa9alb"] = [meta.album]
         if meta.year:
             mp4["\xa9day"] = [str(meta.year)]
         if meta.track_number:
-            mp4["trkn"] = [(meta.track_number, 0)]
+            mp4["trkn"] = [(meta.track_number, meta.total_tracks or 0)]
+        if meta.disc_number:
+            mp4["disk"] = [(meta.disc_number, meta.total_discs or 0)]
         if meta.genre:
             mp4["\xa9gen"] = [meta.genre]
+        if meta.label:
+            mp4["----:com.apple.iTunes:LABEL"] = [meta.label.encode("utf-8")]
         if meta.isrc:
             mp4["----:com.apple.iTunes:ISRC"] = [meta.isrc.encode("utf-8")]
+        if meta.musicbrainz_recording_id:
+            mp4["----:com.apple.iTunes:MusicBrainz Track Id"] = [
+                meta.musicbrainz_recording_id.encode("utf-8")
+            ]
+        if meta.musicbrainz_album_id:
+            mp4["----:com.apple.iTunes:MusicBrainz Album Id"] = [
+                meta.musicbrainz_album_id.encode("utf-8")
+            ]
+        if meta.musicbrainz_artist_id:
+            mp4["----:com.apple.iTunes:MusicBrainz Artist Id"] = [
+                meta.musicbrainz_artist_id.encode("utf-8")
+            ]
+        if meta.musicbrainz_release_group_id:
+            mp4["----:com.apple.iTunes:MusicBrainz Release Group Id"] = [
+                meta.musicbrainz_release_group_id.encode("utf-8")
+            ]
         if lyrics:
             mp4["\xa9lyr"] = [lyrics]
         if cover_bytes:
@@ -487,21 +599,7 @@ def embed_metadata(
 
     if ext == ".opus":
         opus = OggOpus(str(file_path))
-        opus["title"] = meta.title
-        if artists_str:
-            opus["artist"] = artists_str
-        if meta.album:
-            opus["album"] = meta.album
-        if meta.year:
-            opus["date"] = str(meta.year)
-        if meta.track_number:
-            opus["tracknumber"] = str(meta.track_number)
-        if meta.genre:
-            opus["genre"] = meta.genre
-        if meta.isrc:
-            opus["isrc"] = meta.isrc
-        if lyrics:
-            opus["lyrics"] = lyrics
+        _apply_vorbis_tags(opus, meta, artists_str, lyrics)
         if cover_bytes:
             import base64
 
@@ -527,13 +625,390 @@ def embed_metadata(
     raise ValueError(f"Unsupported audio format for metadata embedding: {ext}")
 
 
+def _split_artists(raw_values: Any) -> list[str]:
+    if not raw_values:
+        return []
+    items = raw_values if isinstance(raw_values, (list, tuple)) else [raw_values]
+    artists: list[str] = []
+    for item in items:
+        text = str(item).strip()
+        if not text:
+            continue
+        if len(items) == 1 and "," in text:
+            artists.extend(part.strip() for part in text.split(",") if part.strip())
+        else:
+            artists.append(text)
+    return artists
+
+
+def _parse_track_number(raw: Any) -> Optional[int]:
+    if raw is None:
+        return None
+    if isinstance(raw, (list, tuple)):
+        if not raw:
+            return None
+        first = raw[0]
+        if isinstance(first, (list, tuple)):
+            first = first[0] if first else None
+        raw = first
+    if raw is None:
+        return None
+    text = str(raw).strip().split("/")[0].strip()
+    try:
+        num = int(text)
+        return num if num >= 1 else None
+    except ValueError:
+        return None
+
+
+def _first_text(tags: Any, key: str) -> str:
+    if tags is None:
+        return ""
+    try:
+        val = tags.get(key)
+    except Exception:  # noqa: BLE001
+        return ""
+    if val is None:
+        return ""
+    if isinstance(val, (list, tuple)):
+        return str(val[0]).strip() if val else ""
+    if hasattr(val, "text"):
+        txt = val.text
+        if isinstance(txt, (list, tuple)):
+            return str(txt[0]).strip() if txt else ""
+        return str(txt).strip()
+    return str(val).strip()
+
+
+def _parse_pair(raw: Any) -> tuple[Optional[int], Optional[int]]:
+    if raw is None:
+        return None, None
+    if isinstance(raw, (list, tuple)):
+        if not raw:
+            return None, None
+        first = raw[0]
+        if isinstance(first, (list, tuple)):
+            num = int(first[0]) if len(first) > 0 and first[0] else None
+            tot = int(first[1]) if len(first) > 1 and first[1] else None
+            return (num if num and num >= 1 else None), (tot if tot and tot >= 1 else None)
+        raw = first
+    text = str(raw).strip()
+    if not text:
+        return None, None
+    parts = text.split("/", 1)
+    try:
+        num = int(parts[0].strip())
+        num_val = num if num >= 1 else None
+    except ValueError:
+        num_val = None
+    tot_val: Optional[int] = None
+    if len(parts) == 2:
+        try:
+            tot = int(parts[1].strip())
+            tot_val = tot if tot >= 1 else None
+        except ValueError:
+            tot_val = None
+    return num_val, tot_val
+
+
+def _decode_mp4_freeform(tags: Any, key: str) -> Optional[str]:
+    if not tags:
+        return None
+    raw = tags.get(key)
+    if not raw:
+        return None
+    first = raw[0]
+    if isinstance(first, (bytes, bytearray)):
+        return first.decode("utf-8", errors="ignore").strip() or None
+    return str(first).strip() or None
+
+
+def _extract_id3_tags(tags: ID3) -> dict[str, Any]:
+    uslt_text = ""
+    has_cover = False
+    mb_rec_id: Optional[str] = None
+    for key in tags.keys():
+        if key.startswith("APIC"):
+            has_cover = True
+        elif key.startswith("USLT") and not uslt_text:
+            frame = tags.get(key)
+            if frame is not None and getattr(frame, "text", None):
+                uslt_text = str(frame.text)
+        elif key.startswith("UFID"):
+            frame = tags.get(key)
+            if frame is not None and getattr(frame, "owner", "") == "http://musicbrainz.org":
+                data = getattr(frame, "data", b"")
+                mb_rec_id = data.decode("ascii", errors="ignore").strip() or None
+
+    artist_frame = tags.get("TPE1")
+    artists = _split_artists(getattr(artist_frame, "text", None) if artist_frame else None)
+    track_num, total_tracks = _parse_pair(_first_text(tags, "TRCK"))
+    disc_num, total_discs = _parse_pair(_first_text(tags, "TPOS"))
+    return {
+        "title": _first_text(tags, "TIT2"),
+        "artists": artists,
+        "album_artist": _first_text(tags, "TPE2"),
+        "album": _first_text(tags, "TALB"),
+        "year": _extract_year(_first_text(tags, "TDRC")),
+        "track_number": track_num,
+        "total_tracks": total_tracks,
+        "disc_number": disc_num,
+        "total_discs": total_discs,
+        "genre": _first_text(tags, "TCON"),
+        "label": _first_text(tags, "TPUB"),
+        "isrc": _first_text(tags, "TSRC") or None,
+        "musicbrainz_recording_id": mb_rec_id,
+        "musicbrainz_album_id": _first_text(tags, "TXXX:MusicBrainz Album Id") or None,
+        "musicbrainz_artist_id": _first_text(tags, "TXXX:MusicBrainz Artist Id") or None,
+        "musicbrainz_release_group_id": _first_text(tags, "TXXX:MusicBrainz Release Group Id")
+        or None,
+        "has_cover": has_cover,
+        "lyrics": uslt_text,
+    }
+
+
+def _extract_vorbis_tags(audio: Any, has_cover: bool) -> dict[str, Any]:
+    return {
+        "title": _first_text(audio, "title"),
+        "artists": _split_artists(audio.get("artist")),
+        "album_artist": _first_text(audio, "albumartist"),
+        "album": _first_text(audio, "album"),
+        "year": _extract_year(_first_text(audio, "date")),
+        "track_number": _parse_track_number(audio.get("tracknumber")),
+        "total_tracks": _parse_track_number(audio.get("tracktotal")),
+        "disc_number": _parse_track_number(audio.get("discnumber")),
+        "total_discs": _parse_track_number(audio.get("disctotal")),
+        "genre": _first_text(audio, "genre"),
+        "label": _first_text(audio, "label") or _first_text(audio, "organization"),
+        "isrc": _first_text(audio, "isrc") or None,
+        "musicbrainz_recording_id": _first_text(audio, "musicbrainz_trackid") or None,
+        "musicbrainz_album_id": _first_text(audio, "musicbrainz_albumid") or None,
+        "musicbrainz_artist_id": _first_text(audio, "musicbrainz_artistid") or None,
+        "musicbrainz_release_group_id": _first_text(audio, "musicbrainz_releasegroupid") or None,
+        "has_cover": has_cover,
+        "lyrics": _first_text(audio, "lyrics"),
+    }
+
+
+def read_embedded_tags(file_path: Path) -> AudioTagsResponse:
+    """Read embedded Picard/Mutagen metadata tags and technical audio properties from disk."""
+    if not file_path.exists():
+        raise FileNotFoundError(f"Audio file not found: {file_path}")
+
+    ext = file_path.suffix.lower()
+    if ext not in {".flac", ".mp3", ".m4a", ".mp4", ".opus", ".wav"}:
+        raise ValueError(f"Unsupported audio format for tag inspection: {ext}")
+
+    file_size_bytes = file_path.stat().st_size
+    info: Any = None
+    parsed: dict[str, Any] = {
+        "title": "",
+        "artists": [],
+        "album_artist": "",
+        "album": "",
+        "year": None,
+        "track_number": None,
+        "total_tracks": None,
+        "disc_number": None,
+        "total_discs": None,
+        "genre": "",
+        "label": "",
+        "isrc": None,
+        "musicbrainz_recording_id": None,
+        "musicbrainz_album_id": None,
+        "musicbrainz_artist_id": None,
+        "musicbrainz_release_group_id": None,
+        "has_cover": False,
+        "lyrics": "",
+    }
+    sample_rate: Optional[int] = None
+    channels: Optional[int] = None
+    bits_per_sample: Optional[int] = None
+    bitrate_kbps: Optional[int] = None
+    duration_sec: Optional[float] = None
+
+    if ext == ".flac":
+        audio = FLAC(str(file_path))
+        info = audio.info
+        parsed = _extract_vorbis_tags(audio, bool(getattr(audio, "pictures", None)))
+    elif ext == ".mp3":
+        mp3 = MP3(str(file_path), ID3=ID3)
+        info = mp3.info
+        if isinstance(mp3.tags, ID3):
+            parsed = _extract_id3_tags(mp3.tags)
+    elif ext in {".m4a", ".mp4"}:
+        mp4 = MP4(str(file_path))
+        info = mp4.info
+        track_num, total_tracks = _parse_pair(mp4.tags.get("trkn") if mp4.tags else None)
+        disc_num, total_discs = _parse_pair(mp4.tags.get("disk") if mp4.tags else None)
+        parsed = {
+            "title": _first_text(mp4.tags, "\xa9nam"),
+            "artists": _split_artists(mp4.tags.get("\xa9ART") if mp4.tags else None),
+            "album_artist": _first_text(mp4.tags, "aART"),
+            "album": _first_text(mp4.tags, "\xa9alb"),
+            "year": _extract_year(_first_text(mp4.tags, "\xa9day")),
+            "track_number": track_num,
+            "total_tracks": total_tracks,
+            "disc_number": disc_num,
+            "total_discs": total_discs,
+            "genre": _first_text(mp4.tags, "\xa9gen"),
+            "label": _decode_mp4_freeform(mp4.tags, "----:com.apple.iTunes:LABEL") or "",
+            "isrc": _decode_mp4_freeform(mp4.tags, "----:com.apple.iTunes:ISRC"),
+            "musicbrainz_recording_id": _decode_mp4_freeform(
+                mp4.tags, "----:com.apple.iTunes:MusicBrainz Track Id"
+            ),
+            "musicbrainz_album_id": _decode_mp4_freeform(
+                mp4.tags, "----:com.apple.iTunes:MusicBrainz Album Id"
+            ),
+            "musicbrainz_artist_id": _decode_mp4_freeform(
+                mp4.tags, "----:com.apple.iTunes:MusicBrainz Artist Id"
+            ),
+            "musicbrainz_release_group_id": _decode_mp4_freeform(
+                mp4.tags, "----:com.apple.iTunes:MusicBrainz Release Group Id"
+            ),
+            "has_cover": bool(mp4.tags and mp4.tags.get("covr")),
+            "lyrics": _first_text(mp4.tags, "\xa9lyr"),
+        }
+    elif ext == ".opus":
+        opus = OggOpus(str(file_path))
+        info = opus.info
+        parsed = _extract_vorbis_tags(opus, bool(opus.get("metadata_block_picture")))
+        sample_rate = 48000
+    elif ext == ".wav":
+        wav = WAVE(str(file_path))
+        info = wav.info
+        if isinstance(wav.tags, ID3):
+            parsed = _extract_id3_tags(wav.tags)
+
+    if info is not None:
+        raw_sr = getattr(info, "sample_rate", None)
+        if isinstance(raw_sr, (int, float)) and raw_sr > 0:
+            sample_rate = int(raw_sr)
+        raw_ch = getattr(info, "channels", None)
+        if isinstance(raw_ch, (int, float)) and raw_ch > 0:
+            channels = int(raw_ch)
+        raw_bps = getattr(info, "bits_per_sample", None)
+        if isinstance(raw_bps, (int, float)) and raw_bps > 0:
+            bits_per_sample = int(raw_bps)
+        raw_br = getattr(info, "bitrate", None)
+        if isinstance(raw_br, (int, float)) and raw_br > 0:
+            bitrate_kbps = int(raw_br // 1000)
+        raw_len = getattr(info, "length", None)
+        if isinstance(raw_len, (int, float)) and raw_len >= 0:
+            duration_sec = round(float(raw_len), 2)
+
+    lyrics_text = str(parsed.get("lyrics") or "")
+    return AudioTagsResponse(
+        title=parsed["title"],
+        artists=parsed["artists"],
+        album_artist=parsed.get("album_artist", ""),
+        album=parsed["album"],
+        year=parsed["year"],
+        track_number=parsed["track_number"],
+        total_tracks=parsed.get("total_tracks"),
+        disc_number=parsed.get("disc_number"),
+        total_discs=parsed.get("total_discs"),
+        genre=parsed["genre"],
+        label=parsed.get("label", ""),
+        isrc=parsed["isrc"],
+        musicbrainz_recording_id=parsed.get("musicbrainz_recording_id"),
+        musicbrainz_album_id=parsed.get("musicbrainz_album_id"),
+        musicbrainz_artist_id=parsed.get("musicbrainz_artist_id"),
+        musicbrainz_release_group_id=parsed.get("musicbrainz_release_group_id"),
+        has_cover=bool(parsed["has_cover"]),
+        has_lyrics=bool(lyrics_text),
+        lyrics_preview=lyrics_text[:600] if lyrics_text else None,
+        format=ext.lstrip("."),
+        sample_rate=sample_rate,
+        channels=channels,
+        bits_per_sample=bits_per_sample,
+        bitrate_kbps=bitrate_kbps,
+        duration_sec=duration_sec,
+        file_size_bytes=file_size_bytes,
+        file_path=str(file_path),
+    )
+
+
+def _normalize_audio_file(file_path: Path, ffmpeg_path: str) -> None:
+    """Apply EBU R128 loudness normalization (-14 LUFS) atomically via FFmpeg."""
+    tmp_out = file_path.with_name(f".{file_path.stem}.norm_{uuid.uuid4().hex[:6]}{file_path.suffix}")
+    try:
+        subprocess.run(
+            [
+                ffmpeg_path,
+                "-y",
+                "-i",
+                str(file_path),
+                "-af",
+                "loudnorm=I=-14:TP=-1.5:LRA=11",
+                str(tmp_out),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=120,
+        )
+        if tmp_out.exists() and tmp_out.stat().st_size > 0:
+            tmp_out.replace(file_path)
+    except Exception:
+        if tmp_out.exists():
+            try:
+                tmp_out.unlink()
+            except OSError:
+                pass
+        raise
+
+
+_MAX_COVER_BYTES = 10 * 1024 * 1024  # 10 MB safety cap
+
+
+def is_safe_public_http_url(url: str) -> bool:
+    """Return True only for public http/https URLs (blocks SSRF to loopback/private/link-local)."""
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
 def _fetch_cover_bytes(cover_url: Optional[str]) -> Optional[bytes]:
-    if not cover_url or not cover_url.startswith(("http://", "https://")):
+    if not cover_url or not is_safe_public_http_url(cover_url):
+        if cover_url:
+            logger.warning("Blocked unsafe cover art URL: %s", cover_url)
         return None
     try:
-        resp = requests.get(cover_url, timeout=15)
-        resp.raise_for_status()
-        return resp.content
+        with requests.get(cover_url, timeout=15, stream=True) as resp:
+            resp.raise_for_status()
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in resp.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > _MAX_COVER_BYTES:
+                    logger.warning("Cover art exceeded %d byte limit: %s", _MAX_COVER_BYTES, cover_url)
+                    return None
+                chunks.append(chunk)
+            return b"".join(chunks) if chunks else None
     except requests.RequestException as exc:
         logger.warning("Could not fetch cover art from %s: %s", cover_url, exc)
         return None
@@ -616,6 +1091,10 @@ def clear_history() -> None:
     _save_history([])
 
 
+class _JobCancelledError(Exception):
+    """Internal signal raised when a user cancels an active download job."""
+
+
 class DownloadManager:
     """Manages asynchronous background audio download and tagging jobs."""
 
@@ -623,6 +1102,8 @@ class DownloadManager:
         self.base_dir = base_dir or default_library_dir()
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self._jobs: dict[str, JobStatus] = {}
+        self._requests: dict[str, DownloadRequest] = {}
+        self._cancelled: set[str] = set()
         self._files: dict[str, Path] = {}
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="needledrop")
 
@@ -653,10 +1134,28 @@ class DownloadManager:
             total_tracks=len(req.tracks),
         )
         self._jobs[job_id] = status
+        self._requests[job_id] = req
 
         loop = asyncio.get_running_loop()
         loop.create_task(self._run_job(job_id, req))
         return status
+
+    def cancel_job(self, job_id: str) -> Optional[JobStatus]:
+        """Request cancellation of a queued or running download job."""
+        job = self._jobs.get(job_id)
+        if job is None:
+            return None
+        if job.status in {"queued", "fetching", "converting", "tagging"}:
+            self._cancelled.add(job_id)
+            self._update(job_id, status="cancelled", error="Cancelled by user")
+        return self._jobs.get(job_id)
+
+    def retry_job(self, job_id: str) -> Optional[JobStatus]:
+        """Re-enqueue a previously submitted download request."""
+        req = self._requests.get(job_id)
+        if req is None:
+            return None
+        return self.enqueue(req)
 
     def _update(self, job_id: str, **kwargs: Any) -> None:
         job = self._jobs[job_id]
@@ -669,6 +1168,8 @@ class DownloadManager:
             output_path = await loop.run_in_executor(
                 self._executor, self._execute_sync, job_id, req
             )
+            if job_id in self._cancelled:
+                return
             self._files[job_id] = output_path
             size_bytes = output_path.stat().st_size
             self._update(
@@ -704,7 +1205,11 @@ class DownloadManager:
                     downloaded_at=datetime.now(timezone.utc).isoformat(),
                 )
             )
+        except _JobCancelledError:
+            logger.info("Download job %s cancelled by user", job_id)
         except Exception as exc:  # noqa: BLE001
+            if job_id in self._cancelled:
+                return
             logger.exception("Download job %s failed", job_id)
             self._update(
                 job_id,
@@ -730,9 +1235,25 @@ class DownloadManager:
         produced_files: list[Path] = []
 
         for idx, meta in enumerate(req.tracks):
+            if job_id in self._cancelled:
+                raise _JobCancelledError()
+
             base_pct = int((idx / total) * 100)
             slice_pct = 100 / total
             stem = render_output_stem(req.output_template, meta)
+            track_dir = resolve_track_dir(job_dir, req.folder_structure, meta)
+            existing = track_dir / f"{stem}.{req.format.value}"
+
+            if req.skip_existing and existing.exists() and existing.stat().st_size > 0:
+                self._update(
+                    job_id,
+                    status="tagging",
+                    progress=min(98, int(base_pct + slice_pct * 0.9)),
+                    current_track=f"{meta.title} (existing)",
+                    completed_tracks=idx,
+                )
+                produced_files.append(existing)
+                continue
 
             self._update(
                 job_id,
@@ -744,7 +1265,7 @@ class DownloadManager:
 
             audio_file = self._download_single_track(
                 meta=meta,
-                dest_dir=job_dir,
+                dest_dir=track_dir,
                 stem=stem,
                 fmt=req.format,
                 bitrate=req.bitrate,
@@ -756,12 +1277,34 @@ class DownloadManager:
                 ),
             )
 
+            if job_id in self._cancelled:
+                raise _JobCancelledError()
+
+            if req.normalize_audio:
+                self._update(
+                    job_id,
+                    status="converting",
+                    progress=min(96, int(base_pct + slice_pct * 0.78)),
+                    current_track=meta.title,
+                )
+                _normalize_audio_file(audio_file, ffmpeg_path)
+
+            if job_id in self._cancelled:
+                raise _JobCancelledError()
+
             self._update(
                 job_id,
                 status="tagging",
                 progress=min(98, int(base_pct + slice_pct * 0.85)),
                 current_track=meta.title,
             )
+            if req.enrich_musicbrainz:
+                from needledrop.metadata import PicardMetadataEnricher
+
+                enriched = PicardMetadataEnricher().enrich(meta)
+                if enriched.matched:
+                    meta = enriched.track
+
             cover_bytes = _fetch_cover_bytes(meta.cover_url) if req.embed_cover else None
             lyrics = _fetch_lyrics(meta) if (req.embed_lyrics or req.save_lrc_file) else None
             embed_metadata(
@@ -782,9 +1325,18 @@ class DownloadManager:
         zip_path = self.base_dir / f"NeedleDrop_{len(produced_files)}_tracks_{job_id[:6]}.zip"
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
             for item in produced_files:
-                zf.write(item, arcname=item.name)
-                if req.save_lrc_file and item.with_suffix(".lrc").exists():
-                    zf.write(item.with_suffix(".lrc"), arcname=item.with_suffix(".lrc").name)
+                try:
+                    arcname = item.relative_to(job_dir).as_posix()
+                except ValueError:
+                    arcname = item.name
+                zf.write(item, arcname=arcname)
+                lrc_item = item.with_suffix(".lrc")
+                if req.save_lrc_file and lrc_item.exists():
+                    try:
+                        lrc_arcname = lrc_item.relative_to(job_dir).as_posix()
+                    except ValueError:
+                        lrc_arcname = lrc_item.name
+                    zf.write(lrc_item, arcname=lrc_arcname)
         return zip_path
 
     def _download_single_track(

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import logging
+import multiprocessing
 import os
 import socket
 import subprocess
@@ -107,16 +109,29 @@ class DesktopBridge:
             return _open_native_folder(target.parent)
 
 
+def _ensure_std_streams() -> None:
+    """Provide dummy streams in console=False frozen Windows GUI builds."""
+    if sys.stdout is None:
+        sys.stdout = io.StringIO()
+    if sys.stderr is None:
+        sys.stderr = io.StringIO()
+
+
 def _start_backend(port: int) -> threading.Thread:
+    _ensure_std_streams()
     os.environ["NEEDLEDROP_DESKTOP_MODE"] = "1"
 
     def _run() -> None:
+        _ensure_std_streams()
+        from needledrop.server import app as fastapi_app
+
         uvicorn.run(
-            "needledrop.server:app",
+            fastapi_app,
             host="127.0.0.1",
             port=port,
             log_level="warning",
             access_log=False,
+            log_config=None,
         )
 
     thread = threading.Thread(target=_run, daemon=True, name="needledrop-api")
@@ -126,6 +141,7 @@ def _start_backend(port: int) -> threading.Thread:
 
 def main() -> None:
     """Launch NeedleDrop as a native desktop window (with browser fallback)."""
+    _ensure_std_streams()
     port = _find_free_port()
     url = f"http://127.0.0.1:{port}/"
     _start_backend(port)
@@ -146,7 +162,8 @@ def main() -> None:
             return
 
     bridge = DesktopBridge()
-    icon_dir = Path(__file__).resolve().parent.parent / "packaging" / "icons"
+    bundle_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    icon_dir = bundle_root / "packaging" / "icons"
     icon_path = icon_dir / ("needledrop.ico" if sys.platform == "win32" else "needledrop.png")
 
     window = webview.create_window(
@@ -167,4 +184,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()
     main()

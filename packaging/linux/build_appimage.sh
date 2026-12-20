@@ -14,7 +14,7 @@ cat > dist/NeedleDrop/needledrop.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=NeedleDrop
-Comment=Lossless Spotify & YouTube Music Downloader
+Comment=Multi-Provider Lossless Audio & Picard Metadata Studio
 Exec=NeedleDrop
 Icon=needledrop
 Categories=AudioVideo;Audio;Music;
@@ -23,7 +23,10 @@ EOF
 
 cp packaging/icons/needledrop.png dist/NeedleDrop/needledrop.png
 
-# Build AppImage if appimagetool is available, otherwise create portable tar.gz
+tar -czf dist/installer/NeedleDrop-Linux-x64.tar.gz -C dist NeedleDrop
+echo "Created portable Linux bundle: dist/installer/NeedleDrop-Linux-x64.tar.gz"
+
+# Additionally build AppImage if appimagetool is available
 if command -v appimagetool >/dev/null 2>&1; then
   APPDIR="$(mktemp -d)/NeedleDrop.AppDir"
   mkdir -p "$APPDIR/usr/bin"
@@ -38,7 +41,4 @@ APP
   chmod +x "$APPDIR/AppRun"
   appimagetool "$APPDIR" dist/installer/NeedleDrop-Linux-x64.AppImage
   echo "Created Linux AppImage: dist/installer/NeedleDrop-Linux-x64.AppImage"
-else
-  tar -czf dist/installer/NeedleDrop-Linux-x64.tar.gz -C dist NeedleDrop
-  echo "Created portable Linux bundle: dist/installer/NeedleDrop-Linux-x64.tar.gz"
 fi
