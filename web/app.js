@@ -114,6 +114,10 @@ const state = {
   demoDurationSec: 248,
   currentLyricsLines: [],
   lyricsBarOpen: false,
+  folderLib: null,
+  activeFolderFilter: "__all__",
+  selectedFolderTracks: new Set(),
+  cfSelectedTracks: new Set(),
   settings: {
     default_format: "flac",
     bitrate: "auto",
@@ -142,10 +146,14 @@ const els = {
 
   navDownloader: document.getElementById("nav-downloader"),
   navHistory: document.getElementById("nav-history"),
+  navFolders: document.getElementById("nav-folders"),
   queueCount: document.getElementById("queue-count"),
   historyCount: document.getElementById("history-count"),
+  foldersCount: document.getElementById("folders-count"),
   viewDownloader: document.getElementById("view-downloader"),
   viewHistory: document.getElementById("view-history"),
+  viewFolders: document.getElementById("view-folders"),
+  historyManageFoldersBtn: document.getElementById("history-manage-folders-btn"),
 
   engineStatus: document.getElementById("engine-status"),
   engineStatusText: document.getElementById("engine-status-text"),
@@ -491,6 +499,8 @@ document.addEventListener("keydown", (e) => {
     switchView("downloader");
   } else if (e.key === "2") {
     switchView("history");
+  } else if (e.key === "3") {
+    switchView("folders");
   } else if (e.key === "?") {
     e.preventDefault();
     els.shortcutsDialog.showModal();
@@ -501,20 +511,27 @@ document.addEventListener("keydown", (e) => {
 });
 
 /* -------------------------------------------------------------------------- */
-/* Workspace Views (Downloader vs Library & History)                          */
+/* Workspace Views (Downloader / Library & History / Manage Folders)          */
 /* -------------------------------------------------------------------------- */
 function switchView(name) {
+  const isDownloader = name === "downloader";
   const isHistory = name === "history";
-  els.viewDownloader.hidden = isHistory;
+  const isFolders = name === "folders";
+  els.viewDownloader.hidden = !isDownloader;
   els.viewHistory.hidden = !isHistory;
-  els.navDownloader.classList.toggle("is-active", !isHistory);
+  els.viewFolders.hidden = !isFolders;
+  els.navDownloader.classList.toggle("is-active", isDownloader);
   els.navHistory.classList.toggle("is-active", isHistory);
+  els.navFolders.classList.toggle("is-active", isFolders);
   if (isHistory) renderHistory();
+  if (isFolders) loadFoldersLibrary();
 }
 
 els.navDownloader.addEventListener("click", () => switchView("downloader"));
 els.navHistory.addEventListener("click", () => switchView("history"));
+els.navFolders.addEventListener("click", () => switchView("folders"));
 els.historyGoDownloaderBtn.addEventListener("click", () => switchView("downloader"));
+els.historyManageFoldersBtn?.addEventListener("click", () => switchView("folders"));
 
 /* -------------------------------------------------------------------------- */
 /* Source Detection & Accessible Validation                                   */
@@ -1444,7 +1461,7 @@ function openMiniPlayer(entry) {
   }
 
   els.mpDuration.textContent = "0:00";
-  els.mpAudio.src = `/api/history/${encodeURIComponent(entry.id)}/audio`;
+  els.mpAudio.src = entry.audio_url || `/api/history/${encodeURIComponent(entry.id)}/audio`;
   els.mpAudio.volume = Number(els.mpVolume.value) / 100;
   els.mpAudio.play().catch(() => {});
   els.mpPlayBtn.textContent = "Pause";
@@ -2287,6 +2304,700 @@ async function bootstrap() {
   if (forceSetup || (health && !state.settings.setup_completed && !holdSplash)) {
     openSetupWizard();
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Manage Folders & Smart Playlists                                           */
+/* -------------------------------------------------------------------------- */
+const folderEls = {
+  rootInput: document.getElementById("folders-root-input"),
+  browseBtn: document.getElementById("folders-browse-btn"),
+  setRootBtn: document.getElementById("folders-set-root-btn"),
+  refreshBtn: document.getElementById("folders-refresh-btn"),
+  openRootBtn: document.getElementById("folders-open-root-btn"),
+  newFolderBtn: document.getElementById("new-folder-btn"),
+  openOrganizeBtn: document.getElementById("open-organize-btn"),
+  foldersList: document.getElementById("folders-list"),
+  activeTitle: document.getElementById("folders-active-title"),
+  activeMeta: document.getElementById("folders-active-meta"),
+  syncActiveBtn: document.getElementById("folders-sync-active-btn"),
+  search: document.getElementById("folders-search"),
+  genreFilter: document.getElementById("folders-genre-filter"),
+  artistFilter: document.getElementById("folders-artist-filter"),
+  selectAll: document.getElementById("folders-select-all"),
+  bulkBar: document.getElementById("folders-bulk-bar"),
+  bulkCount: document.getElementById("folders-bulk-count"),
+  targetSelect: document.getElementById("folders-target-select"),
+  moveBtn: document.getElementById("folders-move-btn"),
+  copyBtn: document.getElementById("folders-copy-btn"),
+  tracksList: document.getElementById("folders-tracks-list"),
+  empty: document.getElementById("folders-empty"),
+
+  cfDialog: document.getElementById("create-folder-dialog"),
+  cfForm: document.getElementById("create-folder-form"),
+  cfName: document.getElementById("cf-name"),
+  cfParent: document.getElementById("cf-parent"),
+  cfTabRules: document.getElementById("cf-tab-rules"),
+  cfTabManual: document.getElementById("cf-tab-manual"),
+  cfRulesPane: document.getElementById("cf-rules-pane"),
+  cfManualPane: document.getElementById("cf-manual-pane"),
+  cfGenres: document.getElementById("cf-genres"),
+  cfArtists: document.getElementById("cf-artists"),
+  cfAlbums: document.getElementById("cf-albums"),
+  cfYear: document.getElementById("cf-year"),
+  cfFormat: document.getElementById("cf-format"),
+  cfGenreChips: document.getElementById("cf-genre-chips"),
+  cfArtistChips: document.getElementById("cf-artist-chips"),
+  cfApplyExisting: document.getElementById("cf-apply-existing"),
+  cfAutoApply: document.getElementById("cf-auto-apply"),
+  cfMatchPreview: document.getElementById("cf-match-preview"),
+  cfManualSummary: document.getElementById("cf-manual-summary"),
+  cfSongSearch: document.getElementById("cf-song-search"),
+  cfSelectedCount: document.getElementById("cf-selected-count"),
+  cfClearSongsBtn: document.getElementById("cf-clear-songs-btn"),
+  cfSongList: document.getElementById("cf-song-list"),
+
+  orgDialog: document.getElementById("organize-dialog"),
+  orgMode: document.getElementById("org-mode"),
+  orgOnlyRoot: document.getElementById("org-only-root"),
+};
+
+function splitCsvTerms(raw) {
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function formatRuleBadge(rule) {
+  const mode = rule.action === "copy" ? "Auto-Copy" : "Auto-Move";
+  const parts = [];
+  if (rule.genres?.length) parts.push(rule.genres.join(", "));
+  if (rule.artists?.length) parts.push(rule.artists.join(", "));
+  if (rule.albums?.length) parts.push(rule.albums.join(", "));
+  if (rule.year) parts.push(String(rule.year));
+  if (rule.formats?.length) parts.push(rule.formats.map((f) => f.toUpperCase()).join("/"));
+  return parts.length ? `${mode} · ${parts.join(" · ")}` : mode;
+}
+
+function trackMatchesDraftRule(track, draft) {
+  const hasAny =
+    draft.genres.length ||
+    draft.artists.length ||
+    draft.albums.length ||
+    draft.year !== null ||
+    draft.formats.length;
+  if (!hasAny) return false;
+
+  if (draft.genres.length) {
+    const g = (track.genre || "").toLowerCase();
+    if (!g || !draft.genres.some((term) => g.includes(term.toLowerCase()))) return false;
+  }
+  if (draft.artists.length) {
+    const arts = (track.artists || []).map((a) => a.toLowerCase());
+    if (!arts.length || !draft.artists.some((term) => arts.some((a) => a.includes(term.toLowerCase())))) return false;
+  }
+  if (draft.albums.length) {
+    const alb = (track.album || "").toLowerCase();
+    if (!alb || !draft.albums.some((term) => alb.includes(term.toLowerCase()))) return false;
+  }
+  if (draft.year !== null && track.year !== draft.year) return false;
+  if (draft.formats.length && !draft.formats.includes((track.format || "").toLowerCase())) return false;
+  return true;
+}
+
+function updateFoldersBadge() {
+  const count = state.folderLib?.folders?.length || 0;
+  els.foldersCount.textContent = String(count);
+  els.foldersCount.hidden = count === 0;
+}
+
+function populateSelectOptions(selectEl, values, placeholder) {
+  const prev = selectEl.value;
+  selectEl.innerHTML = "";
+  const first = document.createElement("option");
+  first.value = "";
+  first.textContent = placeholder;
+  selectEl.append(first);
+  values.forEach((v) => {
+    const opt = document.createElement("option");
+    opt.value = typeof v === "string" ? v : v.value;
+    opt.textContent = typeof v === "string" ? v : v.label;
+    selectEl.append(opt);
+  });
+  if ([...selectEl.options].some((o) => o.value === prev)) selectEl.value = prev;
+}
+
+async function loadFoldersLibrary() {
+  try {
+    const res = await fetch("/api/folders");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.folderLib = await res.json();
+    folderEls.rootInput.value = state.folderLib.base_dir || "";
+    updateFoldersBadge();
+
+    populateSelectOptions(folderEls.genreFilter, state.folderLib.available_genres || [], "All Genres");
+    populateSelectOptions(folderEls.artistFilter, state.folderLib.available_artists || [], "All Artists");
+
+    const folderOpts = (state.folderLib.folders || []).map((f) => ({
+      value: f.relative_path,
+      label: f.relative_path,
+    }));
+    populateSelectOptions(folderEls.targetSelect, folderOpts, "Library Root");
+    populateSelectOptions(folderEls.cfParent, folderOpts, "Library Root");
+
+    const validRel = new Set((state.folderLib.tracks || []).map((t) => t.rel_path));
+    state.selectedFolderTracks = new Set([...state.selectedFolderTracks].filter((p) => validRel.has(p)));
+
+    if (
+      state.activeFolderFilter !== "__all__" &&
+      state.activeFolderFilter !== "" &&
+      !(state.folderLib.folders || []).some((f) => f.relative_path === state.activeFolderFilter)
+    ) {
+      state.activeFolderFilter = "__all__";
+    }
+
+    renderFoldersSidebar();
+    renderFolderTracks();
+  } catch (err) {
+    showToast(`Could not load music folders: ${err.message || "server unavailable"}`);
+  }
+}
+
+function renderFoldersSidebar() {
+  if (!state.folderLib) return;
+  folderEls.foldersList.innerHTML = "";
+  const tracks = state.folderLib.tracks || [];
+  const rootCount = tracks.filter((t) => !t.folder).length;
+
+  const makeRow = ({ key, label, count, rule }) => {
+    const li = document.createElement("li");
+    li.className = `folder-row${state.activeFolderFilter === key ? " is-active" : ""}`;
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "folder-row-btn";
+    btn.addEventListener("click", () => {
+      state.activeFolderFilter = key;
+      state.selectedFolderTracks.clear();
+      renderFoldersSidebar();
+      renderFolderTracks();
+    });
+
+    const top = document.createElement("div");
+    top.className = "folder-row-top";
+    const nameEl = document.createElement("span");
+    nameEl.className = "folder-row-name";
+    nameEl.textContent = label;
+    const countEl = document.createElement("span");
+    countEl.className = "folder-row-count";
+    countEl.textContent = String(count);
+    top.append(nameEl, countEl);
+    btn.append(top);
+
+    if (rule) {
+      const badge = document.createElement("span");
+      badge.className = `folder-rule-badge${rule.action === "move" ? " is-move" : ""}`;
+      badge.textContent = formatRuleBadge(rule);
+      btn.append(badge);
+    }
+
+    li.append(btn);
+
+    if (rule) {
+      const tools = document.createElement("div");
+      tools.className = "folder-row-tools";
+      const syncBtn = document.createElement("button");
+      syncBtn.type = "button";
+      syncBtn.className = "folder-mini-btn";
+      syncBtn.title = "Sync rule now";
+      syncBtn.textContent = "↻";
+      syncBtn.addEventListener("click", () => syncFolderRule(rule.id));
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "folder-mini-btn";
+      delBtn.title = "Remove auto-rule (keeps audio files)";
+      delBtn.textContent = "×";
+      delBtn.addEventListener("click", () => deleteFolderRule(rule.id));
+      tools.append(syncBtn, delBtn);
+      li.append(tools);
+    }
+    return li;
+  };
+
+  folderEls.foldersList.append(
+    makeRow({ key: "__all__", label: "All Music", count: tracks.length, rule: null }),
+    makeRow({ key: "", label: "Library Root", count: rootCount, rule: null })
+  );
+
+  (state.folderLib.folders || []).forEach((f) => {
+    folderEls.foldersList.append(
+      makeRow({ key: f.relative_path, label: f.relative_path, count: f.track_count, rule: f.rule })
+    );
+  });
+}
+
+function getFilteredFolderTracks() {
+  if (!state.folderLib) return [];
+  const q = folderEls.search.value.trim().toLowerCase();
+  const genre = folderEls.genreFilter.value.trim().toLowerCase();
+  const artist = folderEls.artistFilter.value.trim().toLowerCase();
+  return (state.folderLib.tracks || []).filter((t) => {
+    if (state.activeFolderFilter === "" && t.folder !== "") return false;
+    if (state.activeFolderFilter !== "__all__" && state.activeFolderFilter !== "" && t.folder !== state.activeFolderFilter) {
+      return false;
+    }
+    if (genre && !(t.genre || "").toLowerCase().includes(genre)) return false;
+    if (artist && !(t.artists || []).some((a) => a.toLowerCase().includes(artist))) return false;
+    if (q) {
+      const hay = [t.title, t.album, t.genre, t.filename, t.folder, ...(t.artists || [])].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function updateFoldersBulkBar(visibleTracks) {
+  const count = state.selectedFolderTracks.size;
+  folderEls.bulkBar.hidden = count === 0;
+  folderEls.bulkCount.textContent = `${count} track${count === 1 ? "" : "s"} selected`;
+  folderEls.selectAll.checked =
+    visibleTracks.length > 0 && visibleTracks.every((t) => state.selectedFolderTracks.has(t.rel_path));
+}
+
+function renderFolderTracks() {
+  if (!state.folderLib) return;
+  const activeFolderObj = (state.folderLib.folders || []).find(
+    (f) => f.relative_path === state.activeFolderFilter
+  );
+  if (state.activeFolderFilter === "__all__") {
+    folderEls.activeTitle.textContent = "All Music";
+  } else if (state.activeFolderFilter === "") {
+    folderEls.activeTitle.textContent = "Library Root";
+  } else {
+    folderEls.activeTitle.textContent = state.activeFolderFilter;
+  }
+
+  const tracks = getFilteredFolderTracks();
+  folderEls.activeMeta.textContent = `${tracks.length} track${tracks.length === 1 ? "" : "s"}${
+    activeFolderObj?.rule ? ` · ${formatRuleBadge(activeFolderObj.rule)}` : ""
+  }`;
+  folderEls.syncActiveBtn.hidden = !activeFolderObj?.rule;
+  folderEls.syncActiveBtn.dataset.ruleId = activeFolderObj?.rule?.id || "";
+
+  updateFoldersBulkBar(tracks);
+  folderEls.tracksList.innerHTML = "";
+  folderEls.empty.hidden = tracks.length > 0;
+
+  tracks.forEach((track) => {
+    const li = document.createElement("li");
+    const isSel = state.selectedFolderTracks.has(track.rel_path);
+    li.className = `folder-track-row${isSel ? " is-selected" : ""}`;
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = isSel;
+    cb.setAttribute("aria-label", `Select ${track.title || track.filename}`);
+    cb.addEventListener("change", () => {
+      if (cb.checked) state.selectedFolderTracks.add(track.rel_path);
+      else state.selectedFolderTracks.delete(track.rel_path);
+      li.classList.toggle("is-selected", cb.checked);
+      updateFoldersBulkBar(tracks);
+    });
+
+    const info = document.createElement("div");
+    info.className = "folder-track-info";
+    const title = document.createElement("span");
+    title.className = "folder-track-title";
+    title.textContent = track.title || track.filename;
+    const sub = document.createElement("div");
+    sub.className = "folder-track-sub";
+    const artistTxt = (track.artists || []).join(", ") || "Unknown Artist";
+    sub.append(document.createTextNode(`${artistTxt}${track.album ? ` · ${track.album}` : ""}`));
+    if (track.genre) {
+      const gBadge = document.createElement("span");
+      gBadge.className = "folder-track-badge";
+      gBadge.textContent = track.genre;
+      sub.append(gBadge);
+    }
+    const fBadge = document.createElement("span");
+    fBadge.className = "folder-track-badge";
+    fBadge.textContent = track.folder || "Root";
+    sub.append(fBadge);
+    const fmtBadge = document.createElement("span");
+    fmtBadge.className = "folder-track-badge";
+    fmtBadge.textContent = `${(track.format || "").toUpperCase()} · ${formatBytes(track.file_size_bytes)}`;
+    sub.append(fmtBadge);
+    info.append(title, sub);
+
+    const actions = document.createElement("div");
+    actions.className = "folder-track-actions";
+    const playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "btn btn-secondary btn-sm";
+    playBtn.textContent = "Play";
+    playBtn.addEventListener("click", () => {
+      openMiniPlayer({
+        id: `folder-${track.rel_path}`,
+        title: track.title || track.filename,
+        artists: track.artists?.length ? track.artists : ["Unknown Artist"],
+        format: track.format || "flac",
+        audio_url: `/api/folders/audio?path=${encodeURIComponent(track.rel_path)}`,
+      });
+    });
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-ghost btn-sm";
+    copyBtn.textContent = "Copy";
+    copyBtn.title = "Select track to duplicate into a folder";
+    copyBtn.addEventListener("click", () => {
+      state.selectedFolderTracks = new Set([track.rel_path]);
+      renderFolderTracks();
+      folderEls.targetSelect.focus();
+    });
+
+    actions.append(playBtn, copyBtn);
+    li.append(cb, info, actions);
+    folderEls.tracksList.append(li);
+  });
+}
+
+async function transferSelectedTracks(action) {
+  const sourcePaths = [...state.selectedFolderTracks];
+  if (!sourcePaths.length) return;
+  const targetFolder = folderEls.targetSelect.value || "";
+  try {
+    const res = await fetch("/api/folders/transfer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source_paths: sourcePaths, target_folder: targetFolder, action }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    const result = await res.json();
+    const verb = action === "copy" ? "Duplicated" : "Moved";
+    showToast(`${verb} ${result.processed} track${result.processed === 1 ? "" : "s"} to ${targetFolder || "Library Root"}`);
+    state.selectedFolderTracks.clear();
+    await loadFoldersLibrary();
+    await fetchHistory();
+  } catch (err) {
+    showToast(`Transfer failed: ${err.message}`);
+  }
+}
+
+async function syncFolderRule(ruleId) {
+  if (!ruleId) return;
+  try {
+    const res = await fetch(`/api/folders/rules/${encodeURIComponent(ruleId)}/sync`, { method: "POST" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    showToast(`Synced rule: ${data.processed} track${data.processed === 1 ? "" : "s"} ${data.action === "copy" ? "copied" : "moved"}`);
+    await loadFoldersLibrary();
+    await fetchHistory();
+  } catch (err) {
+    showToast(`Could not sync rule: ${err.message}`);
+  }
+}
+
+async function deleteFolderRule(ruleId) {
+  try {
+    const res = await fetch(`/api/folders/rules/${encodeURIComponent(ruleId)}`, { method: "DELETE" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    showToast("Auto-rule removed (audio files kept on disk)");
+    await loadFoldersLibrary();
+  } catch (err) {
+    showToast(`Could not remove rule: ${err.message}`);
+  }
+}
+
+async function setLibraryRootFolder() {
+  const newDir = folderEls.rootInput.value.trim();
+  if (!newDir) return;
+  const payload = { ...state.settings, download_dir: newDir };
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    state.settings = await res.json();
+    applySettingsToControls(state.settings, newDir);
+    state.activeFolderFilter = "__all__";
+    state.selectedFolderTracks.clear();
+    await loadFoldersLibrary();
+    showToast(`Active music library set to ${newDir}`);
+  } catch (err) {
+    showToast(`Could not change library folder: ${err.message}`);
+  }
+}
+
+// Create Folder Dialog
+function setCfModeTab(mode) {
+  const isRules = mode === "rules";
+  folderEls.cfTabRules.setAttribute("aria-selected", String(isRules));
+  folderEls.cfTabManual.setAttribute("aria-selected", String(!isRules));
+  folderEls.cfRulesPane.hidden = !isRules;
+  folderEls.cfManualPane.hidden = isRules;
+}
+
+function getDraftRule() {
+  const yearNum = Number.parseInt(folderEls.cfYear.value, 10);
+  return {
+    genres: splitCsvTerms(folderEls.cfGenres.value),
+    artists: splitCsvTerms(folderEls.cfArtists.value),
+    albums: splitCsvTerms(folderEls.cfAlbums.value),
+    year: Number.isFinite(yearNum) ? yearNum : null,
+    formats: folderEls.cfFormat.value ? [folderEls.cfFormat.value] : [],
+  };
+}
+
+function renderCfChips(container, inputEl, values) {
+  container.innerHTML = "";
+  const active = new Set(splitCsvTerms(inputEl.value).map((s) => s.toLowerCase()));
+  values.slice(0, 14).forEach((val) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `cf-chip${active.has(val.toLowerCase()) ? " is-active" : ""}`;
+    btn.textContent = val;
+    btn.addEventListener("click", () => {
+      const cur = splitCsvTerms(inputEl.value);
+      const existsIdx = cur.findIndex((c) => c.toLowerCase() === val.toLowerCase());
+      if (existsIdx >= 0) cur.splice(existsIdx, 1);
+      else cur.push(val);
+      inputEl.value = cur.join(", ");
+      renderCfChips(container, inputEl, values);
+      updateCfMatchPreview();
+    });
+    container.append(btn);
+  });
+}
+
+function updateCfMatchPreview() {
+  const tracks = state.folderLib?.tracks || [];
+  const draft = getDraftRule();
+  const matched = tracks.filter((t) => trackMatchesDraftRule(t, draft)).length;
+  folderEls.cfMatchPreview.textContent = `Matches ${matched} track${matched === 1 ? "" : "s"} in library`;
+  const manualCount = state.cfSelectedTracks.size;
+  folderEls.cfManualSummary.textContent = `${manualCount} song${manualCount === 1 ? "" : "s"} picked manually`;
+  folderEls.cfSelectedCount.textContent = `${manualCount} song${manualCount === 1 ? "" : "s"} selected`;
+}
+
+function renderCfSongPicker() {
+  const q = folderEls.cfSongSearch.value.trim().toLowerCase();
+  const tracks = (state.folderLib?.tracks || []).filter((t) => {
+    if (!q) return true;
+    const hay = [t.title, t.album, t.genre, t.folder, ...(t.artists || [])].join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+  folderEls.cfSongList.innerHTML = "";
+  if (!tracks.length) {
+    const empty = document.createElement("li");
+    empty.className = "mono-meta";
+    empty.style.padding = "0.75rem";
+    empty.textContent = "No matching tracks in your library.";
+    folderEls.cfSongList.append(empty);
+    return;
+  }
+  tracks.forEach((track) => {
+    const li = document.createElement("li");
+    const lbl = document.createElement("label");
+    lbl.className = "cf-song-item";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = state.cfSelectedTracks.has(track.rel_path);
+    cb.addEventListener("change", () => {
+      if (cb.checked) state.cfSelectedTracks.add(track.rel_path);
+      else state.cfSelectedTracks.delete(track.rel_path);
+      updateCfMatchPreview();
+    });
+    const meta = document.createElement("div");
+    meta.className = "cf-song-meta";
+    const tEl = document.createElement("span");
+    tEl.className = "cf-song-title";
+    tEl.textContent = track.title || track.filename;
+    const sEl = document.createElement("span");
+    sEl.className = "cf-song-sub";
+    sEl.textContent = `${(track.artists || []).join(", ") || "Unknown Artist"}${
+      track.album ? ` · ${track.album}` : ""
+    }${track.genre ? ` · ${track.genre}` : ""}`;
+    meta.append(tEl, sEl);
+    lbl.append(cb, meta);
+    li.append(lbl);
+    folderEls.cfSongList.append(li);
+  });
+}
+
+function openCreateFolderDialog() {
+  folderEls.cfName.value = "";
+  folderEls.cfParent.value = "";
+  folderEls.cfGenres.value = "";
+  folderEls.cfArtists.value = "";
+  folderEls.cfAlbums.value = "";
+  folderEls.cfYear.value = "";
+  folderEls.cfFormat.value = "";
+  folderEls.cfSongSearch.value = "";
+  folderEls.cfApplyExisting.checked = true;
+  folderEls.cfAutoApply.checked = true;
+  state.cfSelectedTracks = new Set(state.selectedFolderTracks);
+  const copyRadio = folderEls.cfForm.querySelector('input[name="cf_action"][value="copy"]');
+  if (copyRadio) copyRadio.checked = true;
+  setCfModeTab("rules");
+  renderCfChips(folderEls.cfGenreChips, folderEls.cfGenres, state.folderLib?.available_genres || []);
+  renderCfChips(folderEls.cfArtistChips, folderEls.cfArtists, state.folderLib?.available_artists || []);
+  renderCfSongPicker();
+  updateCfMatchPreview();
+  if (!folderEls.cfDialog.open) folderEls.cfDialog.showModal();
+}
+
+folderEls.cfTabRules.addEventListener("click", () => setCfModeTab("rules"));
+folderEls.cfTabManual.addEventListener("click", () => setCfModeTab("manual"));
+[folderEls.cfGenres, folderEls.cfArtists, folderEls.cfAlbums, folderEls.cfYear, folderEls.cfFormat].forEach((el) => {
+  el.addEventListener("input", () => {
+    renderCfChips(folderEls.cfGenreChips, folderEls.cfGenres, state.folderLib?.available_genres || []);
+    renderCfChips(folderEls.cfArtistChips, folderEls.cfArtists, state.folderLib?.available_artists || []);
+    updateCfMatchPreview();
+  });
+});
+folderEls.cfSongSearch.addEventListener("input", renderCfSongPicker);
+folderEls.cfClearSongsBtn.addEventListener("click", () => {
+  state.cfSelectedTracks.clear();
+  renderCfSongPicker();
+  updateCfMatchPreview();
+});
+
+folderEls.cfDialog.addEventListener("close", async () => {
+  const rv = folderEls.cfDialog.returnValue;
+  folderEls.cfDialog.returnValue = "";
+  if (rv !== "create") return;
+  const name = folderEls.cfName.value.trim();
+  if (!name) return;
+  const action = folderEls.cfForm.querySelector('input[name="cf_action"]:checked')?.value || "copy";
+  const draft = getDraftRule();
+  const payload = {
+    name,
+    parent_folder: folderEls.cfParent.value || "",
+    action,
+    auto_apply: folderEls.cfAutoApply.checked,
+    apply_to_existing: folderEls.cfApplyExisting.checked,
+    genres: draft.genres,
+    artists: draft.artists,
+    albums: draft.albums,
+    year: draft.year,
+    formats: draft.formats,
+    selected_tracks: [...state.cfSelectedTracks],
+  };
+  try {
+    const res = await fetch("/api/folders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    const result = await res.json();
+    state.activeFolderFilter = result.folder;
+    state.selectedFolderTracks.clear();
+    await loadFoldersLibrary();
+    await fetchHistory();
+    showToast(
+      `Created "${result.folder}" (${result.processed} track${result.processed === 1 ? "" : "s"} ${
+        action === "copy" ? "duplicated" : "moved"
+      })`
+    );
+  } catch (err) {
+    showToast(`Could not create folder: ${err.message}`);
+  }
+});
+
+// Organize Dialog
+folderEls.orgDialog.addEventListener("close", async () => {
+  const rv = folderEls.orgDialog.returnValue;
+  folderEls.orgDialog.returnValue = "";
+  if (rv !== "organize") return;
+  const action = folderEls.orgDialog.querySelector('input[name="org_action"]:checked')?.value || "move";
+  try {
+    const res = await fetch("/api/folders/organize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: folderEls.orgMode.value,
+        action,
+        only_root: folderEls.orgOnlyRoot.checked,
+      }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const result = await res.json();
+    showToast(`Organized ${result.processed} track${result.processed === 1 ? "" : "s"} (${action})`);
+    await loadFoldersLibrary();
+    await fetchHistory();
+  } catch (err) {
+    showToast(`Could not organize library: ${err.message}`);
+  }
+});
+
+folderEls.newFolderBtn.addEventListener("click", openCreateFolderDialog);
+folderEls.openOrganizeBtn.addEventListener("click", () => {
+  if (!folderEls.orgDialog.open) folderEls.orgDialog.showModal();
+});
+folderEls.refreshBtn.addEventListener("click", loadFoldersLibrary);
+folderEls.setRootBtn.addEventListener("click", setLibraryRootFolder);
+folderEls.browseBtn.addEventListener("click", async () => {
+  const bridge = desktopBridge();
+  if (bridge?.choose_download_folder) {
+    const picked = await bridge.choose_download_folder();
+    if (picked) {
+      folderEls.rootInput.value = picked;
+      await setLibraryRootFolder();
+    }
+  } else {
+    showToast("Paste any folder path above and click Use Folder (native picker runs in the desktop app).");
+    folderEls.rootInput.focus();
+  }
+});
+folderEls.openRootBtn.addEventListener("click", () => {
+  const target = folderEls.rootInput.value.trim() || state.settings.download_dir;
+  const bridge = desktopBridge();
+  if (bridge?.open_folder && target) bridge.open_folder(target);
+  else showToast(`Music library folder: ${target || "~/Music/NeedleDrop"}`);
+});
+folderEls.search.addEventListener("input", renderFolderTracks);
+folderEls.genreFilter.addEventListener("change", renderFolderTracks);
+folderEls.artistFilter.addEventListener("change", renderFolderTracks);
+folderEls.selectAll.addEventListener("change", () => {
+  const visible = getFilteredFolderTracks();
+  if (folderEls.selectAll.checked) visible.forEach((t) => state.selectedFolderTracks.add(t.rel_path));
+  else visible.forEach((t) => state.selectedFolderTracks.delete(t.rel_path));
+  renderFolderTracks();
+});
+folderEls.moveBtn.addEventListener("click", () => transferSelectedTracks("move"));
+folderEls.copyBtn.addEventListener("click", () => transferSelectedTracks("copy"));
+folderEls.syncActiveBtn.addEventListener("click", () => syncFolderRule(folderEls.syncActiveBtn.dataset.ruleId));
+
+// Light-dismiss fallback for browsers without <dialog closedby="any">
+if (!("closedBy" in HTMLDialogElement.prototype)) {
+  const isOutside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  document.querySelectorAll('dialog[closedby="any"]').forEach((dialog) => {
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", (e) => {
+      pressedOutside = isOutside(e, dialog);
+    });
+    dialog.addEventListener("pointerup", (e) => {
+      if (pressedOutside && isOutside(e, dialog)) dialog.close();
+    });
+  });
 }
 
 bootstrap();

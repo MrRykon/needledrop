@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ctypes
 import io
+import json
 import logging
 import multiprocessing
 import os
@@ -11,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import webbrowser
 from pathlib import Path
 from typing import Any, Optional
@@ -18,8 +21,63 @@ from typing import Any, Optional
 import uvicorn
 
 from needledrop import __version__
+from needledrop.config.paths import get_app_paths
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_std_streams() -> None:
+    """Provide dummy streams in console=False frozen Windows GUI builds."""
+    if sys.stdout is None:
+        sys.stdout = io.StringIO()
+    if sys.stderr is None:
+        sys.stderr = io.StringIO()
+
+
+def _configure_desktop_logging() -> Path:
+    """Attach a persistent log file so frozen GUI startup issues are diagnosable."""
+    log_dir = get_app_paths().log_dir
+    log_file = log_dir / "desktop.log"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        root_logger = logging.getLogger()
+        already_attached = any(
+            isinstance(h, logging.FileHandler)
+            and Path(getattr(h, "baseFilename", "")) == log_file
+            for h in root_logger.handlers
+        )
+        if not already_attached:
+            handler = logging.FileHandler(log_file, encoding="utf-8")
+            handler.setFormatter(
+                logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+            )
+            root_logger.addHandler(handler)
+            if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
+                root_logger.setLevel(logging.INFO)
+    except OSError:
+        pass
+    return log_file
+
+
+def _set_windows_app_id() -> None:
+    """Set explicit AppUserModelID so the Windows taskbar displays NeedleDrop's icon."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(  # type: ignore[attr-defined]
+            "MrRykon.NeedleDrop.Studio"
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not set Windows AppUserModelID: %s", exc)
+
+
+def _bundle_root() -> Path:
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+
+
+def _resolve_icon_path() -> Path:
+    icon_dir = _bundle_root() / "packaging" / "icons"
+    return icon_dir / ("needledrop.ico" if sys.platform == "win32" else "needledrop.png")
 
 
 def _find_free_port() -> int:
@@ -28,14 +86,23 @@ def _find_free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _wait_for_server(port: int, timeout_sec: float = 10.0) -> bool:
+def _wait_for_server(
+    port: int,
+    error_box: Optional[list[BaseException]] = None,
+    timeout_sec: float = 25.0,
+) -> bool:
     deadline = time.monotonic() + timeout_sec
+    health_url = f"http://127.0.0.1:{port}/api/health"
     while time.monotonic() < deadline:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(0.25)
-            if sock.connect_ex(("127.0.0.1", port)) == 0:
-                return True
-        time.sleep(0.08)
+        if error_box:
+            return False
+        try:
+            with urllib.request.urlopen(health_url, timeout=1.0) as resp:
+                if resp.status == 200:
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.1)
     return False
 
 
@@ -79,7 +146,12 @@ class DesktopBridge:
         try:
             import webview
 
-            selection = self._window.create_file_dialog(webview.FOLDER_DIALOG)
+            folder_mode = (
+                webview.FileDialog.FOLDER
+                if hasattr(webview, "FileDialog")
+                else webview.FOLDER_DIALOG
+            )
+            selection = self._window.create_file_dialog(folder_mode)
             if selection and len(selection) > 0:
                 return str(selection[0])
         except Exception as exc:  # noqa: BLE001
@@ -109,78 +181,159 @@ class DesktopBridge:
             return _open_native_folder(target.parent)
 
 
-def _ensure_std_streams() -> None:
-    """Provide dummy streams in console=False frozen Windows GUI builds."""
-    if sys.stdout is None:
-        sys.stdout = io.StringIO()
-    if sys.stderr is None:
-        sys.stderr = io.StringIO()
-
-
-def _start_backend(port: int) -> threading.Thread:
+def _start_backend(port: int) -> tuple[threading.Thread, list[BaseException]]:
     _ensure_std_streams()
     os.environ["NEEDLEDROP_DESKTOP_MODE"] = "1"
+    error_box: list[BaseException] = []
 
     def _run() -> None:
         _ensure_std_streams()
-        from needledrop.server import app as fastapi_app
+        try:
+            from needledrop.server import app as fastapi_app
 
-        uvicorn.run(
-            fastapi_app,
-            host="127.0.0.1",
-            port=port,
-            log_level="warning",
-            access_log=False,
-            log_config=None,
-        )
+            uvicorn.run(
+                fastapi_app,
+                host="127.0.0.1",
+                port=port,
+                log_level="warning",
+                access_log=False,
+                log_config=None,
+            )
+        except BaseException as exc:  # noqa: BLE001
+            error_box.append(exc)
+            logger.exception("NeedleDrop backend thread failed to start")
 
     thread = threading.Thread(target=_run, daemon=True, name="needledrop-api")
     thread.start()
-    return thread
+    return thread, error_box
+
+
+def _run_smoke_test() -> int:
+    """Headless startup check used in CI to verify frozen desktop builds before release."""
+    _ensure_std_streams()
+    log_file = _configure_desktop_logging()
+    icon_path = _resolve_icon_path()
+    report: dict[str, Any] = {
+        "version": __version__,
+        "platform": sys.platform,
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "icon_path": str(icon_path),
+        "icon_exists": icon_path.exists(),
+        "log_file": str(log_file),
+    }
+    try:
+        if not icon_path.exists():
+            raise RuntimeError(f"Bundled app icon missing: {icon_path}")
+
+        port = _find_free_port()
+        _, error_box = _start_backend(port)
+        if not _wait_for_server(port, error_box=error_box, timeout_sec=25.0):
+            if error_box:
+                raise RuntimeError(f"Backend crashed: {error_box[0]}")
+            raise RuntimeError("Backend /api/health timed out during smoke test")
+
+        base = f"http://127.0.0.1:{port}"
+        with urllib.request.urlopen(f"{base}/api/health", timeout=5.0) as resp:
+            assert resp.status == 200
+            health = json.loads(resp.read().decode("utf-8"))
+        if not health.get("ffmpeg_available") or not health.get("mutagen_available"):
+            raise RuntimeError(f"Missing bundled prerequisite in health check: {health}")
+        report["health"] = health
+
+        for route in ("/", "/icon.png", "/favicon.ico", "/api/folders"):
+            with urllib.request.urlopen(f"{base}{route}", timeout=5.0) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"Route {route} returned HTTP {resp.status}")
+
+        if sys.platform == "win32":
+            import webview  # noqa: F401
+            import clr
+
+            clr.AddReference("System.Drawing")
+            from System.Drawing import Icon  # type: ignore[import-not-found]
+
+            win_icon = Icon(str(icon_path))
+            report["windows_icon_size"] = [win_icon.Width, win_icon.Height]
+            win_icon.Dispose()
+
+        report["ok"] = True
+        print(json.dumps(report), flush=True)
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Desktop smoke test failed")
+        report["ok"] = False
+        report["error"] = str(exc)
+        print(json.dumps(report), flush=True)
+        return 1
+
+
+def _run_browser_fallback(url: str) -> None:
+    webbrowser.open(url)
+    try:
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        return
 
 
 def main() -> None:
     """Launch NeedleDrop as a native desktop window (with browser fallback)."""
     _ensure_std_streams()
+    log_file = _configure_desktop_logging()
+    if "--smoke-test" in sys.argv:
+        sys.exit(_run_smoke_test())
+
+    _set_windows_app_id()
     port = _find_free_port()
     url = f"http://127.0.0.1:{port}/"
-    _start_backend(port)
-    _wait_for_server(port)
+    _, error_box = _start_backend(port)
+    ready = _wait_for_server(port, error_box=error_box, timeout_sec=25.0)
+    if not ready:
+        err_msg = f"Backend failed to start (see {log_file})"
+        if error_box:
+            err_msg = f"{err_msg}: {error_box[0]}"
+        logger.error(err_msg)
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.user32.MessageBoxW(0, err_msg, "NeedleDrop Startup Error", 0x10)  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001
+                pass
+        sys.exit(1)
 
+    icon_path = _resolve_icon_path()
     try:
         import webview
     except ImportError:
-        print(
-            "NeedleDrop Desktop: pywebview is not installed; opening in your default browser.\n"
-            "Install desktop dependencies with: pip install 'spotdl[desktop]'"
+        logger.warning("pywebview unavailable; falling back to default browser.")
+        _run_browser_fallback(url)
+        return
+
+    try:
+        bridge = DesktopBridge()
+        webview_cache = get_app_paths().cache_dir / "webview"
+        webview_cache.mkdir(parents=True, exist_ok=True)
+
+        window = webview.create_window(
+            title="NeedleDrop — Lossless Audio Studio",
+            url=url,
+            js_api=bridge,
+            width=1220,
+            height=840,
+            min_size=(860, 620),
+            background_color="#121211",
         )
-        webbrowser.open(url)
-        try:
-            while True:
-                time.sleep(1.0)
-        except KeyboardInterrupt:
-            return
+        bridge.attach_window(window)
 
-    bridge = DesktopBridge()
-    bundle_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-    icon_dir = bundle_root / "packaging" / "icons"
-    icon_path = icon_dir / ("needledrop.ico" if sys.platform == "win32" else "needledrop.png")
-
-    window = webview.create_window(
-        title="NeedleDrop — Lossless Audio Studio",
-        url=url,
-        js_api=bridge,
-        width=1160,
-        height=820,
-        min_size=(860, 620),
-        background_color="#121211",
-    )
-    bridge.attach_window(window)
-
-    start_kwargs: dict[str, Any] = {"private_mode": False}
-    if icon_path.exists():
-        start_kwargs["icon"] = str(icon_path)
-    webview.start(**start_kwargs)
+        start_kwargs: dict[str, Any] = {
+            "private_mode": False,
+            "storage_path": str(webview_cache),
+        }
+        if icon_path.exists():
+            start_kwargs["icon"] = str(icon_path)
+        webview.start(**start_kwargs)
+    except Exception:  # noqa: BLE001
+        logger.exception("Native WebView failed; opening NeedleDrop in default browser.")
+        _run_browser_fallback(url)
 
 
 if __name__ == "__main__":

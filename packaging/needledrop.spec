@@ -21,8 +21,12 @@ hiddenimports = [
     "uvicorn.lifespan.on",
     "needledrop.server",
     "needledrop.downloader",
+    "needledrop.library",
     "needledrop.models",
     "needledrop.desktop",
+    "clr",
+    "webview.platforms.winforms",
+    "webview.platforms.edgechromium",
 ]
 
 # Bundle imageio-ffmpeg static FFmpeg executable so users need zero manual setup
@@ -68,7 +72,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     icon=icon_file,
@@ -79,7 +83,7 @@ coll = COLLECT(
     a.binaries,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     name="NeedleDrop",
 )
@@ -93,7 +97,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleDisplayName": "NeedleDrop",
             "CFBundleName": "NeedleDrop",
-            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleShortVersionString": "0.2.0",
             "NSHighResolutionCapable": True,
         },
     )

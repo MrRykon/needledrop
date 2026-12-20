@@ -206,7 +206,8 @@ def main() -> None:
     icon_512.save(
         ico_path,
         format="ICO",
-        sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+        bitmap_format="bmp",
+        sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
     )
 
     sidebar = draw_wizard_sidebar()

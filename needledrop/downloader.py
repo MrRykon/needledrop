@@ -1091,6 +1091,26 @@ def clear_history() -> None:
     _save_history([])
 
 
+def update_history_paths(path_map: dict[str, str]) -> int:
+    """Rewrite history file_path entries after tracks are moved between folders."""
+    if not path_map:
+        return 0
+    normalized = {str(Path(k).resolve(strict=False)): v for k, v in path_map.items()}
+    entries = load_history()
+    updated = 0
+    for entry in entries:
+        if not entry.file_path:
+            continue
+        key = str(Path(entry.file_path).resolve(strict=False))
+        if key in normalized:
+            entry.file_path = normalized[key]
+            entry.output_filename = Path(normalized[key]).name
+            updated += 1
+    if updated:
+        _save_history(entries)
+    return updated
+
+
 class _JobCancelledError(Exception):
     """Internal signal raised when a user cancels an active download job."""
 
@@ -1316,6 +1336,15 @@ class DownloadManager:
             if req.save_lrc_file and lyrics:
                 lrc_path = audio_file.with_suffix(".lrc")
                 lrc_path.write_text(lyrics, encoding="utf-8")
+
+            try:
+                from needledrop.library import apply_rules_to_downloaded_file
+
+                audio_file = apply_rules_to_downloaded_file(
+                    self.base_dir, audio_file, meta, req.format
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not apply folder rules to %s: %s", audio_file, exc)
 
             produced_files.append(audio_file)
 

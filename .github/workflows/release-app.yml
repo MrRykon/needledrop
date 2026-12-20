@@ -23,6 +23,11 @@ jobs:
           pip install -e ".[desktop]"
       - name: Build NeedleDrop with PyInstaller
         run: pyinstaller --noconfirm --clean packaging/needledrop.spec
+      - name: Smoke-test built Windows executable
+        shell: pwsh
+        run: |
+          & .\dist\NeedleDrop\NeedleDrop.exe --smoke-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile Inno Setup installer
         shell: pwsh
         run: |
@@ -51,6 +56,8 @@ jobs:
         run: |
           chmod +x packaging/macos/build_dmg.sh
           ./packaging/macos/build_dmg.sh
+      - name: Smoke-test built macOS app
+        run: ./dist/NeedleDrop.app/Contents/MacOS/NeedleDrop --smoke-test
       - uses: actions/upload-artifact@v4
         with:
           name: NeedleDrop-macOS
@@ -73,6 +80,8 @@ jobs:
         run: |
           chmod +x packaging/linux/build_appimage.sh
           ./packaging/linux/build_appimage.sh
+      - name: Smoke-test built Linux executable
+        run: ./dist/NeedleDrop/NeedleDrop --smoke-test
       - uses: actions/upload-artifact@v4
         with:
           name: NeedleDrop-Linux

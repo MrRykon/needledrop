@@ -28,21 +28,36 @@ from needledrop.downloader import (
     resolve_ffmpeg_path,
     sanitize_filename,
 )
+from needledrop.library import (
+    AUDIO_EXTENSIONS,
+    _safe_resolve_inside,
+    create_folder_and_populate,
+    delete_folder_rule,
+    organize_library,
+    scan_library,
+    sync_folder_rule,
+    transfer_tracks,
+)
 from needledrop.metadata import PicardMetadataEnricher, find_picard_binary
 from needledrop.models import (
     AudioTagsResponse,
     BatchInspectRequest,
     BatchInspectResponse,
+    CreateFolderRequest,
     DownloadRequest,
     EnrichMetadataResponse,
+    FolderLibraryResponse,
+    FolderOperationResponse,
     HistoryEntry,
     InspectRequest,
     InspectResponse,
     JobStatus,
     LyricsRequest,
     LyricsResponse,
+    OrganizeLibraryRequest,
     ProviderCapabilities,
     TrackMetadata,
+    TransferTracksRequest,
     UserSettings,
 )
 from needledrop.providers.registry import create_default_registry
@@ -322,6 +337,97 @@ async def history_tags_endpoint(entry_id: str) -> AudioTagsResponse:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/folders", response_model=FolderLibraryResponse)
+async def get_folders_endpoint() -> FolderLibraryResponse:
+    """Scan the active music library folder and return folders, tracks, and smart rules."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, scan_library, download_manager.base_dir)
+
+
+@app.post("/api/folders", response_model=FolderOperationResponse)
+async def create_folder_endpoint(payload: CreateFolderRequest) -> FolderOperationResponse:
+    """Create a music folder, optionally save an auto-rule, and copy/move tracks into it."""
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None, create_folder_and_populate, download_manager.base_dir, payload
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not create folder: {exc}") from exc
+
+
+@app.post("/api/folders/transfer", response_model=FolderOperationResponse)
+async def transfer_tracks_endpoint(payload: TransferTracksRequest) -> FolderOperationResponse:
+    """Move or duplicate selected audio tracks into a target folder."""
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None,
+            transfer_tracks,
+            download_manager.base_dir,
+            payload.source_paths,
+            payload.target_folder,
+            payload.action,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not transfer tracks: {exc}") from exc
+
+
+@app.post("/api/folders/organize", response_model=FolderOperationResponse)
+async def organize_library_endpoint(payload: OrganizeLibraryRequest) -> FolderOperationResponse:
+    """Bulk-organize library tracks into metadata subfolders (Artist/Album, Artist, Album, Genre)."""
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None, organize_library, download_manager.base_dir, payload
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not organize library: {exc}") from exc
+
+
+@app.post("/api/folders/rules/{rule_id}/sync", response_model=FolderOperationResponse)
+async def sync_folder_rule_endpoint(rule_id: str) -> FolderOperationResponse:
+    """Re-apply a saved smart folder rule against current tracks in the library."""
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None, sync_folder_rule, download_manager.base_dir, rule_id
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/folders/rules/{rule_id}")
+async def delete_folder_rule_endpoint(rule_id: str) -> dict[str, bool]:
+    """Delete a saved smart folder rule without deleting audio files."""
+    removed = delete_folder_rule(rule_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Folder rule not found.")
+    return {"deleted": True}
+
+
+@app.get("/api/folders/audio")
+async def folder_audio_endpoint(path: str) -> FileResponse:
+    """Stream an audio file safely from inside the active music library folder."""
+    try:
+        resolved = _safe_resolve_inside(download_manager.base_dir, path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not resolved.exists() or not resolved.is_file():
+        raise HTTPException(status_code=404, detail="Audio file not found.")
+    if resolved.suffix.lower() not in AUDIO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported audio file type.")
+    return FileResponse(path=str(resolved))
 
 
 @app.get("/api/settings", response_model=UserSettings)

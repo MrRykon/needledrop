@@ -296,3 +296,102 @@ class PipelineSummary(BaseModel):
     skipped_duplicates: int = 0
     failed: int = 0
     results: list[TrackPipelineResult] = Field(default_factory=list)
+
+
+FolderAction = Literal["copy", "move"]
+
+
+class LibraryTrackItem(BaseModel):
+    """Scanned audio track living inside the user's music library folder."""
+
+    rel_path: str
+    folder: str = ""
+    filename: str
+    title: str = ""
+    artists: list[str] = Field(default_factory=list)
+    album: str = ""
+    genre: str = ""
+    year: Optional[int] = None
+    format: str = ""
+    file_size_bytes: int = 0
+
+
+class FolderRule(BaseModel):
+    """Smart folder / playlist rule defining how tracks are copied or moved."""
+
+    id: str
+    name: str
+    relative_path: str
+    action: FolderAction = "copy"
+    auto_apply: bool = True
+    genres: list[str] = Field(default_factory=list)
+    artists: list[str] = Field(default_factory=list)
+    albums: list[str] = Field(default_factory=list)
+    year: Optional[int] = None
+    formats: list[str] = Field(default_factory=list)
+    created_at: str = ""
+
+
+class LibraryFolderInfo(BaseModel):
+    """Summary of a subfolder inside the user's music library."""
+
+    name: str
+    relative_path: str
+    track_count: int = 0
+    rule: Optional[FolderRule] = None
+
+
+class FolderLibraryResponse(BaseModel):
+    """Complete snapshot of folders, tracks, rules, and filter suggestions."""
+
+    base_dir: str
+    folders: list[LibraryFolderInfo] = Field(default_factory=list)
+    tracks: list[LibraryTrackItem] = Field(default_factory=list)
+    rules: list[FolderRule] = Field(default_factory=list)
+    available_genres: list[str] = Field(default_factory=list)
+    available_artists: list[str] = Field(default_factory=list)
+    available_albums: list[str] = Field(default_factory=list)
+
+
+class CreateFolderRequest(BaseModel):
+    """Request payload to create a folder and optionally populate it or save a rule."""
+
+    name: str = Field(..., min_length=1)
+    parent_folder: str = ""
+    action: FolderAction = "copy"
+    auto_apply: bool = False
+    apply_to_existing: bool = True
+    genres: list[str] = Field(default_factory=list)
+    artists: list[str] = Field(default_factory=list)
+    albums: list[str] = Field(default_factory=list)
+    year: Optional[int] = None
+    formats: list[str] = Field(default_factory=list)
+    selected_tracks: list[str] = Field(default_factory=list)
+
+
+class TransferTracksRequest(BaseModel):
+    """Request payload to move or duplicate tracks into a target folder."""
+
+    source_paths: list[str] = Field(..., min_length=1)
+    target_folder: str = ""
+    action: FolderAction = "move"
+
+
+class OrganizeLibraryRequest(BaseModel):
+    """Request payload to bulk-organize library tracks into metadata subfolders."""
+
+    mode: Literal["artist_album", "artist", "album", "genre"] = "artist_album"
+    action: FolderAction = "move"
+    only_root: bool = True
+
+
+class FolderOperationResponse(BaseModel):
+    """Result summary for folder creation, transfer, sync, or organization."""
+
+    folder: str
+    action: FolderAction
+    processed: int = 0
+    skipped: int = 0
+    affected_paths: list[str] = Field(default_factory=list)
+    rule: Optional[FolderRule] = None
+

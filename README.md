@@ -35,7 +35,7 @@ No Python install. No terminal commands. No hunting down FFmpeg. **Everything is
 | **macOS** | [NeedleDrop-macOS.dmg](https://github.com/MrRykon/needledrop/releases/latest/download/NeedleDrop-macOS.dmg) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, Picard tag support, `.app` bundle |
 | **Linux (x64)** | [NeedleDrop-Linux-x64.tar.gz](https://github.com/MrRykon/needledrop/releases/latest/download/NeedleDrop-Linux-x64.tar.gz) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, Picard tag support, `.desktop` entry |
 
-> [Browse all releases & release notes](https://github.com/MrRykon/needledrop/releases/latest) · Push a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or trigger the **Release Desktop App** GitHub Action to build all three installers automatically in CI.
+> [Browse all releases & release notes](https://github.com/MrRykon/needledrop/releases/latest) · Push a version tag (`git tag v0.2.0 && git push origin v0.2.0`) or trigger the **Release Desktop App** GitHub Action to build, smoke-test, and publish all three installers automatically in CI.
 
 ---
 
@@ -63,6 +63,22 @@ No Python install. No terminal commands. No hunting down FFmpeg. **Everything is
   <img src="docs/assets/needledrop-ui.png" alt="NeedleDrop Main Studio Workspace and Inline MusicBrainz Tag Editor" width="100%">
 </div>
 
+### Manage Folders & Smart Playlists
+*Pick your active music library folder, browse albums and singles, move or duplicate songs across folders, auto-organize loose tracks, and create playlist folders driven by genre, artist, album, year, format, or manual song picks.*
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/needledrop-folders.png" alt="NeedleDrop Manage Folders View with Smart Playlist Rules and Bulk Move or Duplicate Bar" width="100%">
+      <br><sub><strong>Manage Folders</strong> — Active library selector, sidebar folder tree with smart <code>Auto-Copy</code> / <code>Auto-Move</code> rule badges, genre/artist filters, and bulk <strong>Move Here</strong> / <strong>Duplicate (Copy) Here</strong> bar.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/needledrop-create-folder.png" alt="NeedleDrop Create Music Folder Dialog with Duplicate vs Move Mode and Rule Chips" width="100%">
+      <br><sub><strong>Create Music Folder</strong> — Choose <strong>Duplicate / Copy (Playlist Mode)</strong> or <strong>Move (Organize Mode)</strong>, filter by genre/artist/album chips or pick specific songs across albums, and auto-apply rules to future downloads.</sub>
+    </td>
+  </tr>
+</table>
+
 ### Dark Studio Theme & Synced Lyrics Preview
 *Adaptive matte-obsidian dark theme with synchronized `.lrc` lyrics preview, optional sidecar `.lrc` export, track filtering, and album batch selection.*
 
@@ -80,7 +96,7 @@ No Python install. No terminal commands. No hunting down FFmpeg. **Everything is
     </td>
     <td width="50%" align="center" valign="top">
       <img src="docs/assets/needledrop-library.png" alt="NeedleDrop Library and History View with Docked Audio Mini-Player" width="100%">
-      <br><sub><strong>Library &amp; History + Mini-Player</strong> — Stats dashboard, search &amp; format filters, embedded tag inspector, <code>.m3u</code> export, and active docked audio preview player with live equalizer.</sub>
+      <br><sub><strong>Library &amp; History + Mini-Player</strong> — Stats dashboard, search &amp; format filters, quick access to <strong>Manage Folders</strong>, embedded tag inspector, <code>.m3u</code> export, and active docked audio preview player.</sub>
     </td>
   </tr>
 </table>
@@ -94,6 +110,7 @@ No Python install. No terminal commands. No hunting down FFmpeg. **Everything is
 - **Multi-Provider Adapter Architecture & Playlist Conversion** — Decoupled adapters for Spotify, Apple Music, Amazon Music (including `.amz` descriptors), YouTube, YT Music, SoundCloud, Bandcamp, Qobuz, Tidal, and Deezer, plus cross-platform `.m3u` / `.json` / `.txt` playlist conversion via ISRC and `rapidfuzz` matching.
 - **MusicBrainz Picard-Compatible Metadata & Cover Art Archive** — Clean MIT-licensed tag mapping across FLAC, MP3, WAV, M4A, ALAC, AAC, and OPUS (`UFID`, `TXXX`, `TPE2`, `TPUB`, `TRCK`/`TPOS` totals, `ISRC`, and MBIDs), opt-in MusicBrainz WS/2 enrichment (ISRC first, fuzzy fallback, 1 req/s rate limit), and direct launcher support for the local Picard desktop app.
 - **Single, Batch, Drag-and-Drop & `.txt`/`.m3u` Import** — Drop a single URL/search phrase, paste dozens of links at once, or import `.txt` / `.m3u` / `.m3u8` files to queue tracks together.
+- **Manage Folders & Smart Playlists** — Choose your active music folder, move or duplicate songs (playlist mode keeps album copies intact!) across custom folders, pick specific tracks from multiple albums/singles, create auto-rules by genre/artist/album/year/format that apply to existing and future downloads, and bulk-organize loose tracks (`Artist/Album`, `Artist`, `Album`, or `Genre`).
 - **Smart Library Organization & Pipeline Reliability** — Live filename template preview (`{artists}`, `{title}`, `{album}`, `{year}`, `{track_number}`), folder layouts (`flat`, `artist`, `album`, `artist_album`), concurrent downloads with exponential backoff, SQLite deduplication cache, and optional FFmpeg EBU R128 (`-14 LUFS`) loudness normalization.
 - **Synced Lyrics Preview & Sidecar `.lrc`** — Preview timestamped lyrics directly inside the Metadata Inspector and optionally export `.lrc` files beside each track.
 - **Library, History, Embedded Tag Inspector & Audio Mini-Player** — Browse downloaded tracks with stats, search, format filters, sorting, `.m3u` export, one-click Mutagen header inspection, and a docked audio preview player.
@@ -257,7 +274,7 @@ python -m needledrop --open
 ### Run Tests (100% Offline in CI)
 
 ```bash
-uv run --with httpx2 pytest tests/test_needledrop.py tests/test_providers_architecture.py tests/test_picard_and_security.py -v
+uv run pytest -v -m "not live" --record-mode=none --block-network --allowed-hosts=127.0.0.1 tests/test_needledrop.py tests/test_providers_architecture.py tests/test_picard_and_security.py tests/test_library_folders.py
 ```
 
 ### Upstream `spotdl` CLI
@@ -274,34 +291,38 @@ spotdl download https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT --format f
 
 ```text
 needledrop/
-├── needledrop/                 # Backend, providers, metadata, pipeline, config, desktop & API
+├── needledrop/                 # Backend, library, providers, metadata, pipeline, config, desktop & API
 │   ├── __main__.py             # Unified CLI (serve, inspect, download, tag, convert-playlist, providers, config)
-│   ├── desktop.py              # Native pywebview app + OS folder picker bridge
+│   ├── desktop.py              # Native pywebview app, Windows AppUserModelID, BMP icon, log & --smoke-test
 │   ├── downloader.py           # Legacy pipeline, FFmpeg resolver, SSRF guard, Mutagen tagger & history
-│   ├── models.py               # Pydantic v2 schemas (SourceType, AudioFormat, ExitCode, ...)
-│   ├── server.py               # FastAPI REST/SSE API (loopback CORS, /api/metadata/enrich, ...)
+│   ├── library.py              # Manage Folders scanner, move/duplicate playlists, auto-rules & organizer
+│   ├── models.py               # Pydantic v2 schemas (SourceType, AudioFormat, FolderRule, ...)
+│   ├── server.py               # FastAPI REST/SSE API (loopback CORS, /api/folders, /api/metadata/enrich, ...)
 │   ├── config/                 # XDG paths, ConfigStore, SecretsStore (0600) & JSON logging
 │   ├── metadata/               # MusicBrainz WS/2 enricher & Picard launcher (clean MIT code)
 │   ├── providers/              # Decoupled adapters (spotify, apple_music, amazon_music, multi_provider)
 │   └── pipeline/               # Concurrent runner, backoff, SQLite dedup, FFmpeg converter & playlist matcher
 ├── docs/
-│   ├── assets/                 # Hero banner, app icon, splash, setup, light/dark UI, settings & library screenshots
+│   ├── assets/                 # Hero banner, icon, splash, setup, light/dark UI, Manage Folders, settings & library
 │   └── migration-plan.md       # Phased PR roadmap & architecture diagram
-├── web/                        # Studio UI (splash screen, setup wizard, app shell, themes & mini-player)
+├── web/                        # Studio UI (splash, setup wizard, Manage Folders, themes & mini-player)
 ├── packaging/
-│   ├── generate_brand_assets.py # 4x AA icon & installer bitmap generator
-│   ├── icons/                  # needledrop.png & multi-size needledrop.ico
+│   ├── generate_brand_assets.py # 4x AA icon, BMP ICO & installer bitmap generator
+│   ├── icons/                  # needledrop.png & 7-size BMP-encoded needledrop.ico
 │   ├── windows/                # Inno Setup 6 installer script & branded bitmaps
 │   ├── macos/build_dmg.sh      # macOS .dmg packager
-│   ├── linux/build_appimage.sh # Linux AppImage / portable bundle packager
+│   ├── linux/build_appimage.sh # Linux portable bundle / AppImage packager
 │   └── needledrop.spec         # PyInstaller spec bundling all prerequisites
 ├── .github/workflows/
-│   └── release-app.yml         # CI matrix publishing Windows/macOS/Linux installers
+│   ├── release-app.yml         # CI matrix building, smoke-testing & publishing Win/macOS/Linux installers
+│   ├── standard-checks.yml     # Code style & typing checks
+│   └── tests.yml               # Cross-platform pytest suite
 ├── spotdl/                     # Upstream spotDL engine (MIT)
 └── tests/
     ├── test_needledrop.py
     ├── test_providers_architecture.py
-    └── test_picard_and_security.py
+    ├── test_picard_and_security.py
+    └── test_library_folders.py
 ```
 
 ---

@@ -101,6 +101,10 @@
             Library &amp; History
             <span class="nav-count" id="history-count" hidden>0</span>
           </button>
+          <button type="button" class="nav-tab" data-view="folders" id="nav-folders">
+            Manage Folders
+            <span class="nav-count" id="folders-count" hidden>0</span>
+          </button>
         </nav>
       </div>
 
@@ -416,6 +420,7 @@
           <p class="history-subtitle" id="history-library-path">Saved to ~/Music/NeedleDrop</p>
         </div>
         <div class="history-actions">
+          <button type="button" id="history-manage-folders-btn" class="btn btn-secondary btn-sm">Manage Folders</button>
           <button type="button" id="export-m3u-btn" class="btn btn-secondary btn-sm">Export .m3u</button>
           <button type="button" id="open-library-btn" class="btn btn-secondary btn-sm">Open Folder</button>
           <button type="button" id="clear-history-btn" class="btn btn-ghost btn-sm">Clear History</button>
@@ -485,6 +490,77 @@
       </div>
 
       <ul id="history-list" class="history-list" role="list" hidden></ul>
+    </section>
+
+    <!-- Manage Folders & Smart Playlists View -->
+    <section id="view-folders" class="container folders-section" aria-labelledby="folders-heading" hidden>
+      <div class="history-header">
+        <div>
+          <h1 id="folders-heading" class="history-title">Manage Folders</h1>
+          <p class="history-subtitle">Select your music folder, organize songs into subfolders, or create playlist folders that auto-move or duplicate tracks by genre, artist, album, or selection.</p>
+        </div>
+      </div>
+
+      <div class="folders-root-bar">
+        <label for="folders-root-input" class="folders-root-label">Library Folder</label>
+        <input type="text" id="folders-root-input" class="folders-root-input" placeholder="~/Music/NeedleDrop" spellcheck="false">
+        <div class="folders-root-actions">
+          <button type="button" id="folders-browse-btn" class="btn btn-secondary btn-sm">Browse…</button>
+          <button type="button" id="folders-set-root-btn" class="btn btn-primary btn-sm">Use Folder</button>
+          <button type="button" id="folders-refresh-btn" class="btn btn-ghost btn-sm">Refresh</button>
+          <button type="button" id="folders-open-root-btn" class="btn btn-ghost btn-sm">Open Folder</button>
+        </div>
+      </div>
+
+      <div class="folders-layout">
+        <aside class="folders-sidebar" aria-label="Library folders">
+          <div class="folders-sidebar-actions">
+            <button type="button" id="new-folder-btn" class="btn btn-primary btn-sm">+ New Folder</button>
+            <button type="button" id="open-organize-btn" class="btn btn-secondary btn-sm">Auto-Organize…</button>
+          </div>
+          <h2 class="folders-sidebar-title">Folders &amp; Playlists</h2>
+          <ul id="folders-list" class="folders-list" role="list"></ul>
+        </aside>
+
+        <div class="folders-main">
+          <div class="folders-main-header">
+            <div>
+              <h2 id="folders-active-title" class="folders-active-title">All Music</h2>
+              <p id="folders-active-meta" class="folders-active-meta">0 tracks</p>
+            </div>
+            <button type="button" id="folders-sync-active-btn" class="btn btn-secondary btn-sm" hidden>Sync Rule Now</button>
+          </div>
+
+          <div class="folders-toolbar">
+            <input type="search" id="folders-search" class="history-search" placeholder="Search title, artist, album, or genre…" aria-label="Search tracks in folder">
+            <select id="folders-genre-filter" class="history-sort" aria-label="Filter by genre">
+              <option value="">All Genres</option>
+            </select>
+            <select id="folders-artist-filter" class="history-sort" aria-label="Filter by artist">
+              <option value="">All Artists</option>
+            </select>
+            <label class="checkbox-label">
+              <input type="checkbox" id="folders-select-all">
+              <span>Select all</span>
+            </label>
+          </div>
+
+          <div id="folders-bulk-bar" class="folders-bulk-bar" hidden>
+            <span id="folders-bulk-count" class="folders-bulk-count">0 selected</span>
+            <label for="folders-target-select" class="visually-hidden">Destination folder</label>
+            <select id="folders-target-select" class="folders-target-select"></select>
+            <button type="button" id="folders-move-btn" class="btn btn-secondary btn-sm">Move Here</button>
+            <button type="button" id="folders-copy-btn" class="btn btn-primary btn-sm">Duplicate (Copy) Here</button>
+          </div>
+
+          <div id="folders-empty" class="empty-state empty-compact" hidden>
+            <p class="empty-title">No audio files found here</p>
+            <p class="empty-desc">Choose a different library folder, download music, or create a playlist folder to copy or move songs into.</p>
+          </div>
+
+          <ul id="folders-tracks-list" class="folders-tracks-list" role="list"></ul>
+        </div>
+      </div>
     </section>
   </main>
 
@@ -869,6 +945,7 @@
           <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus link input</dd></div>
           <div class="shortcut-row"><dt><kbd>1</kbd></dt><dd>Switch to Downloader</dd></div>
           <div class="shortcut-row"><dt><kbd>2</kbd></dt><dd>Switch to Library &amp; History</dd></div>
+          <div class="shortcut-row"><dt><kbd>3</kbd></dt><dd>Switch to Manage Folders</dd></div>
           <div class="shortcut-row"><dt><kbd>Space</kbd></dt><dd>Play / pause audio preview</dd></div>
           <div class="shortcut-row"><dt><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>,</kbd></dt><dd>Open Settings</dd></div>
           <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Open keyboard shortcuts</dd></div>
@@ -877,6 +954,180 @@
       </div>
       <div class="dialog-footer">
         <button type="submit" value="close" class="btn btn-secondary">Done</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Create Music Folder / Smart Playlist Dialog -->
+  <dialog id="create-folder-dialog" class="settings-dialog create-folder-dialog" closedby="any" aria-labelledby="create-folder-title">
+    <form method="dialog" id="create-folder-form" class="dialog-form">
+      <div class="dialog-header">
+        <h1 id="create-folder-title" class="dialog-title">Create Music Folder</h1>
+        <button type="submit" value="cancel" class="icon-close" aria-label="Close create folder dialog">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="dialog-body">
+        <div class="setting-row">
+          <div class="tag-field">
+            <label for="cf-name">Folder Name</label>
+            <input type="text" id="cf-name" placeholder="e.g. Late Night Mix, Workout, Favorites" required autofocus>
+          </div>
+          <div class="tag-field">
+            <label for="cf-parent">Create Inside</label>
+            <select id="cf-parent">
+              <option value="">Library Root</option>
+            </select>
+          </div>
+        </div>
+
+        <fieldset class="setting-group">
+          <legend class="setting-legend">How should songs be added to this folder?</legend>
+          <div class="action-choice-grid" role="radiogroup" aria-label="Move or duplicate mode">
+            <label class="action-choice-card">
+              <input type="radio" name="cf_action" value="copy" checked>
+              <strong>Duplicate / Copy (Playlist Mode)</strong>
+              <span>Keeps songs in their original album folder AND copies them here like a playlist.</span>
+            </label>
+            <label class="action-choice-card">
+              <input type="radio" name="cf_action" value="move">
+              <strong>Move (Organize Mode)</strong>
+              <span>Moves songs into this folder and removes them from their previous folder.</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="cf-mode-tabs" role="tablist" aria-label="Choose songs by rules or manual selection">
+          <button type="button" role="tab" id="cf-tab-rules" class="cf-mode-tab" aria-selected="true">
+            Filter by Genre / Artist / Album
+          </button>
+          <button type="button" role="tab" id="cf-tab-manual" class="cf-mode-tab" aria-selected="false">
+            Pick Specific Songs
+          </button>
+        </div>
+
+        <div id="cf-rules-pane" class="cf-pane" role="tabpanel" aria-labelledby="cf-tab-rules">
+          <div class="tag-field">
+            <label for="cf-genres">Genres <span class="mono-meta">(comma-separated)</span></label>
+            <input type="text" id="cf-genres" placeholder="e.g. Downtempo, Electronic, Jazz">
+            <div id="cf-genre-chips" class="cf-chip-row"></div>
+          </div>
+
+          <div class="tag-field">
+            <label for="cf-artists">Artists <span class="mono-meta">(comma-separated)</span></label>
+            <input type="text" id="cf-artists" placeholder="e.g. Harborline, Sora Vale">
+            <div id="cf-artist-chips" class="cf-chip-row"></div>
+          </div>
+
+          <div class="setting-row">
+            <div class="tag-field">
+              <label for="cf-albums">Albums <span class="mono-meta">(optional)</span></label>
+              <input type="text" id="cf-albums" placeholder="e.g. Midnight Tape">
+            </div>
+            <div class="tag-field">
+              <label for="cf-year">Year <span class="mono-meta">(optional)</span></label>
+              <input type="number" id="cf-year" min="1900" max="2100" placeholder="2026">
+            </div>
+          </div>
+
+          <div class="tag-field">
+            <label for="cf-format">Format <span class="mono-meta">(optional)</span></label>
+            <select id="cf-format">
+              <option value="">Any format</option>
+              <option value="flac">FLAC</option>
+              <option value="alac">ALAC</option>
+              <option value="wav">WAV</option>
+              <option value="opus">OPUS</option>
+              <option value="m4a">M4A</option>
+              <option value="mp3">MP3</option>
+            </select>
+          </div>
+
+          <div class="setting-checks">
+            <label class="checkbox-label">
+              <input type="checkbox" id="cf-apply-existing" checked>
+              <span>Apply to matching tracks already in my library</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="cf-auto-apply" checked>
+              <span>Auto-apply to future downloads matching these rules</span>
+            </label>
+          </div>
+
+          <div class="cf-preview-bar">
+            <span id="cf-match-preview">Matches 0 tracks in library</span>
+            <span id="cf-manual-summary" class="mono-meta">0 songs picked manually</span>
+          </div>
+        </div>
+
+        <div id="cf-manual-pane" class="cf-pane" role="tabpanel" aria-labelledby="cf-tab-manual" hidden>
+          <input type="search" id="cf-song-search" class="history-search" placeholder="Search songs across all albums and singles…" aria-label="Search songs to add">
+          <div class="cf-preview-bar">
+            <span id="cf-selected-count">0 songs selected</span>
+            <button type="button" id="cf-clear-songs-btn" class="text-action">Clear selection</button>
+          </div>
+          <ul id="cf-song-list" class="cf-song-list" role="list"></ul>
+        </div>
+      </div>
+
+      <div class="dialog-footer">
+        <button type="submit" value="cancel" class="btn btn-secondary">Cancel</button>
+        <button type="submit" value="create" id="cf-submit-btn" class="btn btn-primary">Create Folder</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Auto-Organize Library Dialog -->
+  <dialog id="organize-dialog" class="settings-dialog" closedby="any" aria-labelledby="organize-title">
+    <form method="dialog" id="organize-form" class="dialog-form">
+      <div class="dialog-header">
+        <h1 id="organize-title" class="dialog-title">Auto-Organize Library</h1>
+        <button type="submit" value="cancel" class="icon-close" aria-label="Close organize dialog">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="dialog-body">
+        <div class="tag-field">
+          <label for="org-mode">Organize Tracks Into</label>
+          <select id="org-mode">
+            <option value="artist_album">Artist / Album subfolders</option>
+            <option value="artist">Artist subfolders</option>
+            <option value="album">Album subfolders</option>
+            <option value="genre">Genre subfolders</option>
+          </select>
+        </div>
+
+        <fieldset class="setting-group">
+          <legend class="setting-legend">Action</legend>
+          <div class="action-choice-grid" role="radiogroup" aria-label="Organize action">
+            <label class="action-choice-card">
+              <input type="radio" name="org_action" value="move" checked>
+              <strong>Move Tracks</strong>
+              <span>Moves files into their organized folders.</span>
+            </label>
+            <label class="action-choice-card">
+              <input type="radio" name="org_action" value="copy">
+              <strong>Duplicate (Copy)</strong>
+              <span>Leaves originals where they are and copies into folders.</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <label class="checkbox-label">
+          <input type="checkbox" id="org-only-root" checked>
+          <span>Only organize loose tracks in Library Root (leave existing playlist folders untouched)</span>
+        </label>
+      </div>
+
+      <div class="dialog-footer">
+        <button type="submit" value="cancel" class="btn btn-secondary">Cancel</button>
+        <button type="submit" value="organize" class="btn btn-primary">Organize Now</button>
       </div>
     </form>
   </dialog>
