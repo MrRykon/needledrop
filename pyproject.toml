@@ -61,9 +61,9 @@ desktop = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/spotDL/spotify-downloader/"
-Repository = "https://github.com/spotdl/spotify-downloader.git"
-Documentation = "https://spotdl.rtfd.io/en/latest/"
+Homepage = "https://github.com/MrRykon/needledrop"
+Repository = "https://github.com/MrRykon/needledrop.git"
+Releases = "https://github.com/MrRykon/needledrop/releases"
 
 [project.scripts]
 spotdl = "spotdl:console_entry_point"
