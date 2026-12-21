@@ -20,6 +20,9 @@ from needledrop.downloader import (
 from needledrop.models import (
     AudioFormat,
     CreateFolderRequest,
+    DuplicateGroup,
+    DuplicatesScanResponse,
+    DuplicateTrackItem,
     FolderAction,
     FolderLibraryResponse,
     FolderOperationResponse,
@@ -577,3 +580,103 @@ def apply_rules_to_downloaded_file(
         final_path = moved_path
 
     return final_path
+
+
+def find_duplicate_tracks(
+    base_dir: Path,
+    *,
+    rules_file: Optional[Path] = None,
+) -> DuplicatesScanResponse:
+    """Scan the library and group tracks sharing the same primary artist and title."""
+    snapshot = scan_library(base_dir, rules_file)
+    buckets: dict[tuple[str, str], list[LibraryTrackItem]] = {}
+    for track in snapshot.tracks:
+        title_norm = track.title.strip().lower()
+        if not title_norm:
+            continue
+        artist_norm = (track.artists[0].strip().lower() if track.artists else "")
+        buckets.setdefault((artist_norm, title_norm), []).append(track)
+
+    groups: list[DuplicateGroup] = []
+    total_dups = 0
+    total_reclaimable = 0
+
+    for (artist_norm, title_norm), tracks in sorted(buckets.items()):
+        if len(tracks) < 2:
+            continue
+        sorted_tracks = sorted(tracks, key=lambda t: (t.folder.lower(), t.filename.lower()))
+        folders_seen = [t.folder for t in sorted_tracks]
+        same_folder = len(folders_seen) != len(set(folders_seen))
+        sizes_desc = sorted((t.file_size_bytes for t in sorted_tracks), reverse=True)
+        reclaimable = sum(sizes_desc[1:])
+        total_dups += len(sorted_tracks) - 1
+        total_reclaimable += reclaimable
+
+        first = sorted_tracks[0]
+        groups.append(
+            DuplicateGroup(
+                key=f"{artist_norm}::{title_norm}",
+                title=first.title,
+                artist=first.artists[0] if first.artists else "Unknown Artist",
+                same_folder=same_folder,
+                reclaimable_bytes=reclaimable,
+                items=[
+                    DuplicateTrackItem(
+                        rel_path=t.rel_path,
+                        folder=t.folder,
+                        filename=t.filename,
+                        format=t.format,
+                        file_size_bytes=t.file_size_bytes,
+                        bitrate_kbps=None,
+                    )
+                    for t in sorted_tracks
+                ],
+            )
+        )
+
+    groups.sort(key=lambda g: (not g.same_folder, -g.reclaimable_bytes, g.artist.lower()))
+    return DuplicatesScanResponse(
+        root_dir=str(base_dir.expanduser().resolve(strict=False)),
+        groups=groups,
+        total_duplicate_files=total_dups,
+        reclaimable_bytes=total_reclaimable,
+    )
+
+
+def delete_library_tracks(
+    base_dir: Path,
+    source_paths: list[str],
+) -> FolderOperationResponse:
+    """Safely delete selected audio files (and matching .lrc sidecars) inside base_dir."""
+    base_resolved = base_dir.expanduser().resolve(strict=False)
+    processed = 0
+    skipped = 0
+    affected: list[str] = []
+    seen: set[str] = set()
+
+    for raw_rel in source_paths:
+        norm = _normalize_rel_path(raw_rel)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        target = _safe_resolve_inside(base_resolved, norm)
+        if not target.exists() or not target.is_file():
+            skipped += 1
+            continue
+        if target.suffix.lower() not in AUDIO_EXTENSIONS:
+            skipped += 1
+            continue
+        target.unlink()
+        lrc = target.with_suffix(".lrc")
+        if lrc.exists() and lrc.is_file():
+            lrc.unlink()
+        processed += 1
+        affected.append(norm)
+
+    return FolderOperationResponse(
+        folder="",
+        action="move",
+        processed=processed,
+        skipped=skipped,
+        affected_paths=affected,
+    )

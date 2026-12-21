@@ -16,9 +16,10 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -54,10 +55,12 @@ from needledrop.config.paths import get_app_paths, migrate_legacy_file
 from needledrop.models import (
     AudioFormat,
     AudioTagsResponse,
+    CacheMaintenanceResponse,
     DownloadRequest,
     FolderStructure,
     HistoryEntry,
     InspectResponse,
+    JobStage,
     JobStatus,
     LyricsResponse,
     SourceType,
@@ -73,6 +76,9 @@ _LRC_TIMESTAMP_RE = re.compile(r"\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]")
 _SPOTIFY_CLIENT_LOCK = threading.Lock()
 _DENO_LOCK = threading.Lock()
 _DENO_DOWNLOAD_ATTEMPTED = False
+_COVER_CACHE: dict[str, bytes] = {}
+_COVER_CACHE_LOCK = threading.Lock()
+_COVER_CACHE_MAX_ENTRIES = 64
 
 _LEGACY_HISTORY_FILE = Path.home() / ".needledrop" / "history.json"
 HISTORY_FILE = get_app_paths().history_file
@@ -1199,6 +1205,10 @@ def _fetch_cover_bytes(cover_url: Optional[str]) -> Optional[bytes]:
         if cover_url:
             logger.warning("Blocked unsafe cover art URL: %s", cover_url)
         return None
+    with _COVER_CACHE_LOCK:
+        cached = _COVER_CACHE.get(cover_url)
+        if cached is not None:
+            return cached
     try:
         with requests.get(cover_url, timeout=15, stream=True) as resp:
             resp.raise_for_status()
@@ -1212,7 +1222,14 @@ def _fetch_cover_bytes(cover_url: Optional[str]) -> Optional[bytes]:
                     logger.warning("Cover art exceeded %d byte limit: %s", _MAX_COVER_BYTES, cover_url)
                     return None
                 chunks.append(chunk)
-            return b"".join(chunks) if chunks else None
+            data = b"".join(chunks) if chunks else None
+            if data:
+                with _COVER_CACHE_LOCK:
+                    if len(_COVER_CACHE) >= _COVER_CACHE_MAX_ENTRIES:
+                        oldest_key = next(iter(_COVER_CACHE))
+                        _COVER_CACHE.pop(oldest_key, None)
+                    _COVER_CACHE[cover_url] = data
+            return data
     except requests.RequestException as exc:
         logger.warning("Could not fetch cover art from %s: %s", cover_url, exc)
         return None
@@ -1328,8 +1345,14 @@ class DownloadManager:
         self._jobs: dict[str, JobStatus] = {}
         self._requests: dict[str, DownloadRequest] = {}
         self._cancelled: set[str] = set()
+        self._paused: set[str] = set()
+        self._pause_events: dict[str, threading.Event] = {}
+        self._pause_prev_status: dict[str, JobStage] = {}
         self._files: dict[str, Path] = {}
+        self._job_dirs: dict[str, Path] = {}
         self._job_sizes: dict[str, int] = {}
+        self._job_failed_counts: dict[str, int] = {}
+        self._state_lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="needledrop")
 
     def set_base_dir(self, path: str) -> Path:
@@ -1340,7 +1363,8 @@ class DownloadManager:
         return target
 
     def get_job(self, job_id: str) -> Optional[JobStatus]:
-        return self._jobs.get(job_id)
+        with self._state_lock:
+            return self._jobs.get(job_id)
 
     def get_file(self, job_id: str) -> Optional[Path]:
         path = self._files.get(job_id)
@@ -1358,22 +1382,68 @@ class DownloadManager:
             completed_tracks=0,
             total_tracks=len(req.tracks),
         )
-        self._jobs[job_id] = status
-        self._requests[job_id] = req
+        ev = threading.Event()
+        ev.set()
+        with self._state_lock:
+            self._jobs[job_id] = status
+            self._requests[job_id] = req
+            self._pause_events[job_id] = ev
 
         loop = asyncio.get_running_loop()
         loop.create_task(self._run_job(job_id, req))
         return status
 
+    def pause_job(self, job_id: str) -> Optional[JobStatus]:
+        """Pause an active download job between chunks/tracks."""
+        with self._state_lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            if job.status in {"queued", "fetching", "converting", "tagging"}:
+                self._pause_prev_status[job_id] = job.status
+                self._paused.add(job_id)
+                ev = self._pause_events.setdefault(job_id, threading.Event())
+                ev.clear()
+                updated = job.model_copy(update={"status": "paused"})
+                self._jobs[job_id] = updated
+                return updated
+            return job
+
+    def resume_job(self, job_id: str) -> Optional[JobStatus]:
+        """Resume a paused download job."""
+        with self._state_lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            if job.status == "paused":
+                self._paused.discard(job_id)
+                ev = self._pause_events.setdefault(job_id, threading.Event())
+                ev.set()
+                prev: JobStage = self._pause_prev_status.pop(job_id, "fetching")
+                updated = job.model_copy(update={"status": prev})
+                self._jobs[job_id] = updated
+                return updated
+            return job
+
     def cancel_job(self, job_id: str) -> Optional[JobStatus]:
-        """Request cancellation of a queued or running download job."""
-        job = self._jobs.get(job_id)
-        if job is None:
-            return None
-        if job.status in {"queued", "fetching", "converting", "tagging"}:
-            self._cancelled.add(job_id)
-            self._update(job_id, status="cancelled", error="Cancelled by user")
-        return self._jobs.get(job_id)
+        """Request cancellation of a queued, active, or paused download job."""
+        with self._state_lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            if job.status in {"queued", "fetching", "converting", "tagging", "paused"}:
+                self._cancelled.add(job_id)
+                self._paused.discard(job_id)
+                self._pause_prev_status.pop(job_id, None)
+                ev = self._pause_events.get(job_id)
+                if ev is not None:
+                    ev.set()
+                updated = job.model_copy(
+                    update={"status": "cancelled", "error": "Cancelled by user"}
+                )
+                self._jobs[job_id] = updated
+                return updated
+            return job
 
     def retry_job(self, job_id: str) -> Optional[JobStatus]:
         """Re-enqueue a previously submitted download request."""
@@ -1382,10 +1452,38 @@ class DownloadManager:
             return None
         return self.enqueue(req)
 
+    def _wait_if_paused(self, job_id: Optional[str]) -> None:
+        if not job_id:
+            return
+        while True:
+            if job_id in self._cancelled:
+                raise _JobCancelledError()
+            if job_id not in self._paused:
+                return
+            ev = self._pause_events.get(job_id)
+            if ev is None:
+                time.sleep(0.2)
+            else:
+                ev.wait(timeout=0.2)
+
     def _update(self, job_id: str, **kwargs: Any) -> None:
-        job = self._jobs[job_id]
-        updated = job.model_copy(update=kwargs)
-        self._jobs[job_id] = updated
+        with self._state_lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            if job_id in self._cancelled and kwargs.get("status") != "cancelled":
+                return
+            if job_id in self._paused and kwargs.get("status") in {
+                "queued",
+                "fetching",
+                "converting",
+                "tagging",
+            }:
+                # Keep displayed status paused while saving the latest stage to restore on resume
+                self._pause_prev_status[job_id] = kwargs["status"]
+                kwargs = {k: v for k, v in kwargs.items() if k != "status"}
+            updated = job.model_copy(update=kwargs)
+            self._jobs[job_id] = updated
 
     async def _run_job(self, job_id: str, req: DownloadRequest) -> None:
         loop = asyncio.get_running_loop()
@@ -1397,13 +1495,18 @@ class DownloadManager:
                 return
             self._files[job_id] = output_path
             size_bytes = self._job_sizes.get(job_id, output_path.stat().st_size)
+            failed_count = self._job_failed_counts.get(job_id, 0)
+            succeeded_count = max(0, len(req.tracks) - failed_count)
+            target_dir = self._job_dirs.get(job_id, output_path.parent)
             self._update(
                 job_id,
                 status="completed",
                 progress=100,
-                completed_tracks=len(req.tracks),
+                completed_tracks=succeeded_count,
+                failed_tracks=failed_count,
                 output_filename=output_path.name,
                 file_path=str(output_path),
+                download_dir=str(target_dir),
                 file_size_bytes=size_bytes,
                 error=None,
             )
@@ -1414,7 +1517,7 @@ class DownloadManager:
                 HistoryEntry(
                     id=job_id,
                     title=(
-                        f"{len(req.tracks)} tracks ({primary.album or primary.title})"
+                        f"{succeeded_count} tracks ({primary.album or primary.title})"
                         if len(req.tracks) > 1
                         else primary.title
                     ),
@@ -1442,6 +1545,170 @@ class DownloadManager:
                 error=str(exc) or "Download failed. Please check the URL and try again.",
             )
 
+    def _process_single_track(
+        self,
+        job_id: str,
+        idx: int,
+        total: int,
+        meta: TrackMetadata,
+        req: DownloadRequest,
+        ffmpeg_path: str,
+        job_dir: Path,
+        progress_state: dict[str, int],
+    ) -> Path:
+        self._wait_if_paused(job_id)
+
+        stem = render_output_stem(req.output_template, meta)
+        track_dir = resolve_track_dir(
+            job_dir,
+            req.folder_structure,
+            meta,
+            collection_folder=req.collection_folder,
+        )
+        existing = track_dir / f"{stem}.{req.format.value}"
+
+        if req.skip_existing and existing.exists() and existing.stat().st_size > 0:
+            with self._state_lock:
+                progress_state["done"] += 1
+                done = progress_state["done"]
+                pct = min(98, int((done / total) * 100))
+            self._update(
+                job_id,
+                status="tagging",
+                progress=pct,
+                current_track=f"{meta.title} (existing)",
+                completed_tracks=done,
+            )
+            return existing
+
+        with self._state_lock:
+            done_so_far = progress_state["done"]
+            start_pct = min(95, int(((done_so_far + 0.15) / total) * 100))
+        self._update(
+            job_id,
+            status="fetching",
+            progress=start_pct,
+            current_track=meta.title,
+            completed_tracks=done_so_far,
+        )
+
+        # Prefetch cover art & lyrics concurrently with audio download to shorten per-track latency.
+        prefetch_pool: Optional[ThreadPoolExecutor] = None
+        cover_future = None
+        lyrics_future = None
+        need_lyrics = req.embed_lyrics or req.save_lrc_file
+        if req.embed_cover or need_lyrics:
+            prefetch_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="nd-meta")
+            if req.embed_cover and meta.cover_url:
+                cover_future = prefetch_pool.submit(_fetch_cover_bytes, meta.cover_url)
+            if need_lyrics:
+                lyrics_future = prefetch_pool.submit(_fetch_lyrics, meta)
+
+        try:
+            def _on_converting() -> None:
+                with self._state_lock:
+                    cur_done = progress_state["done"]
+                    conv_pct = min(95, int(((cur_done + 0.65) / total) * 100))
+                self._update(job_id, status="converting", progress=conv_pct)
+
+            audio_file = self._download_single_track(
+                meta=meta,
+                dest_dir=track_dir,
+                stem=stem,
+                fmt=req.format,
+                bitrate=req.bitrate,
+                ffmpeg_path=ffmpeg_path,
+                on_converting=_on_converting,
+                job_id=job_id,
+            )
+
+            self._wait_if_paused(job_id)
+
+            if req.normalize_audio:
+                with self._state_lock:
+                    cur_done = progress_state["done"]
+                    norm_pct = min(96, int(((cur_done + 0.78) / total) * 100))
+                self._update(
+                    job_id,
+                    status="converting",
+                    progress=norm_pct,
+                    current_track=meta.title,
+                )
+                _normalize_audio_file(audio_file, ffmpeg_path)
+
+            self._wait_if_paused(job_id)
+
+            with self._state_lock:
+                cur_done = progress_state["done"]
+                tag_pct = min(98, int(((cur_done + 0.85) / total) * 100))
+            self._update(
+                job_id,
+                status="tagging",
+                progress=tag_pct,
+                current_track=meta.title,
+            )
+
+            if req.enrich_musicbrainz:
+                from needledrop.metadata import PicardMetadataEnricher
+
+                enriched = PicardMetadataEnricher().enrich(meta)
+                if enriched.matched:
+                    meta = enriched.track
+
+            cover_bytes = None
+            if req.embed_cover:
+                if cover_future is not None:
+                    try:
+                        cover_bytes = cover_future.result(timeout=15)
+                    except Exception:  # noqa: BLE001
+                        cover_bytes = None
+                elif meta.cover_url:
+                    cover_bytes = _fetch_cover_bytes(meta.cover_url)
+
+            lyrics = None
+            if need_lyrics:
+                if lyrics_future is not None:
+                    try:
+                        lyrics = lyrics_future.result(timeout=15)
+                    except Exception:  # noqa: BLE001
+                        lyrics = None
+                else:
+                    lyrics = _fetch_lyrics(meta)
+
+            embed_metadata(
+                audio_file,
+                meta,
+                cover_bytes=cover_bytes if req.embed_cover else None,
+                lyrics=lyrics if req.embed_lyrics else None,
+            )
+            if req.save_lrc_file and lyrics:
+                lrc_path = audio_file.with_suffix(".lrc")
+                lrc_path.write_text(lyrics, encoding="utf-8")
+
+            try:
+                from needledrop.library import apply_rules_to_downloaded_file
+
+                audio_file = apply_rules_to_downloaded_file(
+                    self.base_dir, audio_file, meta, req.format
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not apply folder rules to %s: %s", audio_file, exc)
+
+            with self._state_lock:
+                progress_state["done"] += 1
+                done = progress_state["done"]
+                done_pct = min(99, int((done / total) * 100))
+            self._update(
+                job_id,
+                progress=done_pct,
+                current_track=meta.title,
+                completed_tracks=done,
+            )
+            return audio_file
+        finally:
+            if prefetch_pool is not None:
+                prefetch_pool.shutdown(wait=False, cancel_futures=True)
+
     def _execute_sync(self, job_id: str, req: DownloadRequest) -> Path:
         ffmpeg_path, _ = resolve_ffmpeg_path()
         if not ffmpeg_path:
@@ -1462,108 +1729,64 @@ class DownloadManager:
         self.base_dir.mkdir(parents=True, exist_ok=True)
         total = len(req.tracks)
         job_dir = self.base_dir
+        progress_state = {"done": 0}
         produced_files: list[Path] = []
+        errors: list[BaseException] = []
 
-        for idx, meta in enumerate(req.tracks):
-            if job_id in self._cancelled:
-                raise _JobCancelledError()
+        workers = min(max(1, req.concurrent_downloads), total)
+        if workers == 1 or total == 1:
+            for idx, meta in enumerate(req.tracks):
+                try:
+                    out = self._process_single_track(
+                        job_id, idx, total, meta, req, ffmpeg_path, job_dir, progress_state
+                    )
+                    produced_files.append(out)
+                except _JobCancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    if total == 1:
+                        raise
+                    logger.warning("Track '%s' failed (%s); continuing batch.", meta.title, exc)
+                    errors.append(exc)
+        else:
+            ordered_results: dict[int, Path] = {}
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="nd-track") as pool:
+                future_map = {
+                    pool.submit(
+                        self._process_single_track,
+                        job_id,
+                        idx,
+                        total,
+                        meta,
+                        req,
+                        ffmpeg_path,
+                        job_dir,
+                        progress_state,
+                    ): (idx, meta)
+                    for idx, meta in enumerate(req.tracks)
+                }
+                for fut in as_completed(future_map):
+                    idx, meta = future_map[fut]
+                    try:
+                        ordered_results[idx] = fut.result()
+                    except _JobCancelledError:
+                        pool.shutdown(wait=False, cancel_futures=True)
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "Track '%s' failed (%s); continuing batch.", meta.title, exc
+                        )
+                        errors.append(exc)
+            produced_files = [ordered_results[i] for i in sorted(ordered_results)]
 
-            base_pct = int((idx / total) * 100)
-            slice_pct = 100 / total
-            stem = render_output_stem(req.output_template, meta)
-            track_dir = resolve_track_dir(
-                job_dir,
-                req.folder_structure,
-                meta,
-                collection_folder=req.collection_folder,
-            )
-            existing = track_dir / f"{stem}.{req.format.value}"
+        if not produced_files:
+            if errors:
+                raise RuntimeError(str(errors[0]))
+            raise RuntimeError("No audio tracks were downloaded.")
 
-            if req.skip_existing and existing.exists() and existing.stat().st_size > 0:
-                self._update(
-                    job_id,
-                    status="tagging",
-                    progress=min(98, int(base_pct + slice_pct * 0.9)),
-                    current_track=f"{meta.title} (existing)",
-                    completed_tracks=idx,
-                )
-                produced_files.append(existing)
-                continue
-
-            self._update(
-                job_id,
-                status="fetching",
-                progress=min(95, int(base_pct + slice_pct * 0.15)),
-                current_track=meta.title,
-                completed_tracks=idx,
-            )
-
-            audio_file = self._download_single_track(
-                meta=meta,
-                dest_dir=track_dir,
-                stem=stem,
-                fmt=req.format,
-                bitrate=req.bitrate,
-                ffmpeg_path=ffmpeg_path,
-                on_converting=lambda bp=base_pct, sp=slice_pct: self._update(
-                    job_id,
-                    status="converting",
-                    progress=min(95, int(bp + sp * 0.65)),
-                ),
-            )
-
-            if job_id in self._cancelled:
-                raise _JobCancelledError()
-
-            if req.normalize_audio:
-                self._update(
-                    job_id,
-                    status="converting",
-                    progress=min(96, int(base_pct + slice_pct * 0.78)),
-                    current_track=meta.title,
-                )
-                _normalize_audio_file(audio_file, ffmpeg_path)
-
-            if job_id in self._cancelled:
-                raise _JobCancelledError()
-
-            self._update(
-                job_id,
-                status="tagging",
-                progress=min(98, int(base_pct + slice_pct * 0.85)),
-                current_track=meta.title,
-            )
-            if req.enrich_musicbrainz:
-                from needledrop.metadata import PicardMetadataEnricher
-
-                enriched = PicardMetadataEnricher().enrich(meta)
-                if enriched.matched:
-                    meta = enriched.track
-
-            cover_bytes = _fetch_cover_bytes(meta.cover_url) if req.embed_cover else None
-            lyrics = _fetch_lyrics(meta) if (req.embed_lyrics or req.save_lrc_file) else None
-            embed_metadata(
-                audio_file,
-                meta,
-                cover_bytes=cover_bytes if req.embed_cover else None,
-                lyrics=lyrics if req.embed_lyrics else None,
-            )
-            if req.save_lrc_file and lyrics:
-                lrc_path = audio_file.with_suffix(".lrc")
-                lrc_path.write_text(lyrics, encoding="utf-8")
-
-            try:
-                from needledrop.library import apply_rules_to_downloaded_file
-
-                audio_file = apply_rules_to_downloaded_file(
-                    self.base_dir, audio_file, meta, req.format
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Could not apply folder rules to %s: %s", audio_file, exc)
-
-            produced_files.append(audio_file)
-
+        self._job_failed_counts[job_id] = len(errors)
         self._job_sizes[job_id] = sum(p.stat().st_size for p in produced_files if p.exists())
+        self._job_dirs[job_id] = produced_files[0].parent
         if len(produced_files) == 1:
             return produced_files[0]
 
@@ -1598,7 +1821,9 @@ class DownloadManager:
         bitrate: str,
         ffmpeg_path: str,
         on_converting: Any,
+        job_id: Optional[str] = None,
     ) -> Path:
+        self._wait_if_paused(job_id)
         js_opts = ensure_deno_runtime(auto_download=True)
         is_spotify = meta.source.value.startswith("spotify")
 
@@ -1615,30 +1840,47 @@ class DownloadManager:
                 "lyrics_providers": [],
                 "audio_providers": ["youtube-music", "youtube"],
                 "overwrite": "force",
+                "threads": 1,
             }
             if bitrate and bitrate != "auto":
                 downloader_opts["bitrate"] = bitrate
-            downloader = Downloader(downloader_opts)  # type: ignore[arg-type]
-            try:
-                on_converting()
-                _, path = downloader.download_song(song)
-                if path is not None and Path(path).exists():
-                    return Path(path)
-                logger.warning(
-                    "spotDL returned no file for '%s'; falling back to yt-dlp search.",
-                    meta.title,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "spotDL failed for '%s' (%s); falling back to yt-dlp search.",
-                    meta.title,
-                    exc,
-                )
-            finally:
-                loop = getattr(downloader, "loop", None)
-                if loop is not None and not loop.is_running() and not loop.is_closed():
-                    loop.close()
+            elif fmt == AudioFormat.mp3:
+                downloader_opts["bitrate"] = "320k"
 
+            for attempt in range(2):
+                self._wait_if_paused(job_id)
+                downloader = Downloader(downloader_opts)  # type: ignore[arg-type]
+                try:
+                    on_converting()
+                    _, path = downloader.download_song(song)
+                    if path is not None and Path(path).exists():
+                        return Path(path)
+                    logger.warning(
+                        "spotDL returned no file for '%s' (attempt %d).",
+                        meta.title,
+                        attempt + 1,
+                    )
+                except _JobCancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    if job_id and job_id in self._cancelled:
+                        raise _JobCancelledError() from exc
+                    logger.warning(
+                        "spotDL failed for '%s' on attempt %d (%s).",
+                        meta.title,
+                        attempt + 1,
+                        exc,
+                    )
+                finally:
+                    loop = getattr(downloader, "loop", None)
+                    if loop is not None and not loop.is_running() and not loop.is_closed():
+                        loop.close()
+                if attempt == 0:
+                    time.sleep(0.5)
+
+            logger.warning("Falling back to yt-dlp search for '%s'.", meta.title)
+
+        self._wait_if_paused(job_id)
         import yt_dlp
 
         if is_spotify or not meta.source_url:
@@ -1646,27 +1888,52 @@ class DownloadManager:
         else:
             target_url = meta.source_url
 
+        if fmt in {AudioFormat.m4a, AudioFormat.aac}:
+            format_selector = "bestaudio[ext=m4a]/bestaudio/best"
+        else:
+            format_selector = "bestaudio[acodec^=opus]/bestaudio[ext=m4a]/bestaudio/best"
+
         out_tmpl = str(dest_dir / f"{stem}.%(ext)s")
         postprocessor: dict[str, Any] = {
             "key": "FFmpegExtractAudio",
             "preferredcodec": fmt.value,
         }
-        if fmt in {AudioFormat.mp3, AudioFormat.m4a, AudioFormat.opus}:
+        if fmt == AudioFormat.mp3:
             postprocessor["preferredquality"] = (
-                "0" if bitrate == "auto" else bitrate.replace("k", "")
+                "320" if bitrate == "auto" else bitrate.replace("k", "")
+            )
+        elif fmt == AudioFormat.opus:
+            postprocessor["preferredquality"] = (
+                "192" if bitrate == "auto" else bitrate.replace("k", "")
+            )
+        elif fmt in {AudioFormat.m4a, AudioFormat.aac}:
+            postprocessor["preferredquality"] = (
+                "256" if bitrate == "auto" else bitrate.replace("k", "")
             )
 
+        def _progress_hook(_status: dict[str, Any]) -> None:
+            self._wait_if_paused(job_id)
+
         ydl_opts: dict[str, Any] = {
-            "format": "bestaudio/best",
+            "format": format_selector,
             "outtmpl": out_tmpl,
             "ffmpeg_location": ffmpeg_path,
             "quiet": True,
             "no_warnings": True,
+            "concurrent_fragment_downloads": 4,
+            "retries": 5,
+            "fragment_retries": 5,
+            "socket_timeout": 20,
+            "progress_hooks": [_progress_hook],
             "postprocessors": [postprocessor],
             **js_opts,
         }
+        if fmt == AudioFormat.flac:
+            ydl_opts["postprocessor_args"] = {"extractaudio": ["-compression_level", "5"]}
+
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([target_url])
+        self._wait_if_paused(job_id)
         on_converting()
 
         expected = dest_dir / f"{stem}.{fmt.value}"
@@ -1676,3 +1943,75 @@ class DownloadManager:
         if matches:
             return matches[0]
         raise RuntimeError(f"yt-dlp did not produce an audio file for '{meta.title}'.")
+
+
+def _temp_cache_dirs() -> list[Path]:
+    """Return managed temporary cache directories safe to clear without touching user data."""
+    app_cache = get_app_paths().cache_dir
+    dirs: list[Path] = [app_cache / "bundles", app_cache / "tmp"]
+    try:
+        from spotdl.utils.config import get_temp_path
+
+        spotdl_tmp = Path(get_temp_path())
+        if spotdl_tmp not in dirs:
+            dirs.append(spotdl_tmp)
+    except Exception:  # noqa: BLE001
+        pass
+    return dirs
+
+
+def get_cache_status() -> CacheMaintenanceResponse:
+    """Measure temporary download cache size and file count (never scans music library)."""
+    dirs = _temp_cache_dirs()
+    total_bytes = 0
+    total_files = 0
+    locations: list[str] = []
+    for folder in dirs:
+        locations.append(str(folder))
+        if not folder.exists():
+            continue
+        for item in folder.rglob("*"):
+            if item.is_file():
+                try:
+                    total_bytes += item.stat().st_size
+                    total_files += 1
+                except OSError:
+                    pass
+    return CacheMaintenanceResponse(
+        cache_bytes=total_bytes,
+        cache_files=total_files,
+        locations=locations,
+    )
+
+
+def clean_temporary_cache() -> CacheMaintenanceResponse:
+    """Remove temporary bundles and transcode scratch files while keeping music, config, and Deno."""
+    dirs = _temp_cache_dirs()
+    freed_bytes = 0
+    removed_files = 0
+    locations: list[str] = []
+    for folder in dirs:
+        locations.append(str(folder))
+        if not folder.exists():
+            continue
+        for item in sorted(folder.rglob("*"), reverse=True):
+            if item.is_file():
+                try:
+                    freed_bytes += item.stat().st_size
+                    item.unlink()
+                    removed_files += 1
+                except OSError:
+                    pass
+            elif item.is_dir():
+                try:
+                    item.rmdir()
+                except OSError:
+                    pass
+    remaining = get_cache_status()
+    return CacheMaintenanceResponse(
+        cache_bytes=remaining.cache_bytes,
+        cache_files=remaining.cache_files,
+        freed_bytes=freed_bytes,
+        removed_files=removed_files,
+        locations=locations,
+    )

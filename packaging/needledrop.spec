@@ -79,11 +79,45 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "numpy", "scipy", "pandas"],
+    excludes=[
+        "tkinter",
+        "matplotlib",
+        "numpy",
+        "scipy",
+        "pandas",
+        "SpotipyFree.webTest",
+        "spotapi._tests",
+        "mkdocs",
+        "pytest",
+        "IPython",
+    ],
     noarchive=False,
 )
 
+# Strip unused binaries/files that inflate bundle size or trigger heuristic AV scanners
+_BLOCKED_BUNDLE_SUBSTRINGS = (
+    "setuptools/cli",
+    "setuptools/gui",
+    "pywebview-android.jar",
+    "fastapi/.agents/",
+    "spotapi/_tests/",
+)
+
+
+def _keep_bundle_entry(entry) -> bool:
+    norm = str(entry[0]).replace("\\", "/").lower()
+    src = str(entry[1]).replace("\\", "/").lower() if len(entry) > 1 else ""
+    return not any(tok in norm or tok in src for tok in _BLOCKED_BUNDLE_SUBSTRINGS)
+
+
+a.datas = [e for e in a.datas if _keep_bundle_entry(e)]
+a.binaries = [e for e in a.binaries if _keep_bundle_entry(e)]
+
 pyz = PYZ(a.pure)
+
+exe_kwargs = {}
+if sys.platform == "win32":
+    exe_kwargs["version"] = str(ROOT / "packaging" / "windows" / "version_info.txt")
 
 exe = EXE(
     pyz,
@@ -98,6 +132,7 @@ exe = EXE(
     console=False,
     disable_windowed_traceback=False,
     icon=icon_file,
+    **exe_kwargs,
 )
 
 coll = COLLECT(
@@ -119,7 +154,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleDisplayName": "NeedleDrop",
             "CFBundleName": "NeedleDrop",
-            "CFBundleShortVersionString": "0.2.2",
+            "CFBundleShortVersionString": "0.3.0",
             "NSHighResolutionCapable": True,
         },
     )

@@ -137,13 +137,14 @@ class DownloadRequest(BaseModel):
     output_template: str = "{artists} - {title}"
     folder_structure: FolderStructure = FolderStructure.flat
     collection_folder: Optional[str] = None
+    concurrent_downloads: int = Field(default=3, ge=1, le=6)
     skip_existing: bool = True
     normalize_audio: bool = False
     enrich_musicbrainz: bool = False
 
 
 JobStage = Literal[
-    "queued", "fetching", "converting", "tagging", "completed", "cancelled", "error"
+    "queued", "fetching", "converting", "tagging", "paused", "completed", "cancelled", "error"
 ]
 
 
@@ -156,8 +157,10 @@ class JobStatus(BaseModel):
     current_track: str = ""
     completed_tracks: int = Field(default=0, ge=0)
     total_tracks: int = Field(default=0, ge=0)
+    failed_tracks: int = Field(default=0, ge=0)
     output_filename: Optional[str] = None
     file_path: Optional[str] = None
+    download_dir: Optional[str] = None
     file_size_bytes: Optional[int] = None
     error: Optional[str] = None
 
@@ -245,6 +248,7 @@ class UserSettings(BaseModel):
     save_lrc_file: bool = False
     output_template: str = "{artists} - {title}"
     folder_structure: FolderStructure = FolderStructure.artist_album
+    concurrent_downloads: int = Field(default=3, ge=1, le=6)
     skip_existing: bool = True
     normalize_audio: bool = False
     enrich_musicbrainz: bool = False
@@ -395,4 +399,51 @@ class FolderOperationResponse(BaseModel):
     skipped: int = 0
     affected_paths: list[str] = Field(default_factory=list)
     rule: Optional[FolderRule] = None
+
+
+class DuplicateTrackItem(BaseModel):
+    """One file occurrence inside a detected duplicate group."""
+
+    rel_path: str
+    folder: str = ""
+    filename: str
+    format: str = ""
+    file_size_bytes: int = 0
+    bitrate_kbps: Optional[int] = None
+
+
+class DuplicateGroup(BaseModel):
+    """Tracks sharing the same normalized primary artist and title."""
+
+    key: str
+    title: str
+    artist: str
+    same_folder: bool = False
+    reclaimable_bytes: int = 0
+    items: list[DuplicateTrackItem] = Field(default_factory=list)
+
+
+class DuplicatesScanResponse(BaseModel):
+    """Result of scanning the active library folder for duplicate tracks."""
+
+    root_dir: str
+    groups: list[DuplicateGroup] = Field(default_factory=list)
+    total_duplicate_files: int = 0
+    reclaimable_bytes: int = 0
+
+
+class DeleteTracksRequest(BaseModel):
+    """Request payload to safely delete selected audio files inside the active library."""
+
+    source_paths: list[str] = Field(..., min_length=1)
+
+
+class CacheMaintenanceResponse(BaseModel):
+    """Status or cleanup report for temporary NeedleDrop cache folders."""
+
+    cache_bytes: int = 0
+    cache_files: int = 0
+    freed_bytes: int = 0
+    removed_files: int = 0
+    locations: list[str] = Field(default_factory=list)
 

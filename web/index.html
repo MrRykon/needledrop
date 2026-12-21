@@ -530,6 +530,7 @@
           <div class="folders-sidebar-actions">
             <button type="button" id="new-folder-btn" class="btn btn-primary btn-sm">+ New Folder</button>
             <button type="button" id="open-organize-btn" class="btn btn-secondary btn-sm">Auto-Organize…</button>
+            <button type="button" id="folders-duplicates-btn" class="btn btn-ghost btn-sm">Scan Duplicates</button>
           </div>
           <h2 class="folders-sidebar-title">Folders &amp; Playlists</h2>
           <ul id="folders-list" class="folders-list" role="list"></ul>
@@ -543,6 +544,20 @@
             </div>
             <button type="button" id="folders-sync-active-btn" class="btn btn-secondary btn-sm" hidden>Sync Rule Now</button>
           </div>
+
+          <section id="duplicates-panel" class="duplicates-panel" aria-labelledby="duplicates-heading" hidden>
+            <div class="duplicates-header">
+              <div>
+                <h3 id="duplicates-heading" class="panel-title">Duplicate Tracks</h3>
+                <p id="duplicates-summary" class="panel-note">Scan complete</p>
+              </div>
+              <div class="duplicates-actions">
+                <button type="button" id="duplicates-delete-btn" class="btn btn-secondary btn-sm" disabled>Remove Selected</button>
+                <button type="button" id="duplicates-close-btn" class="btn btn-ghost btn-sm">Close</button>
+              </div>
+            </div>
+            <div id="duplicates-list" class="duplicates-list"></div>
+          </section>
 
           <div class="folders-toolbar">
             <input type="search" id="folders-search" class="history-search" placeholder="Search title, artist, album, or genre…" aria-label="Search tracks in folder">
@@ -878,6 +893,17 @@
           </div>
         </div>
 
+        <div class="tag-field">
+          <label for="setting-concurrency">Parallel Downloads</label>
+          <select id="setting-concurrency" name="concurrent_downloads">
+            <option value="1">1 track at a time (Conservative)</option>
+            <option value="2">2 tracks at once</option>
+            <option value="3" selected>3 tracks at once (Fast — Recommended)</option>
+            <option value="4">4 tracks at once</option>
+            <option value="6">6 tracks at once (High speed)</option>
+          </select>
+        </div>
+
         <div class="setting-checks">
           <label class="checkbox-label">
             <input type="checkbox" id="setting-embed-cover" name="embed_cover" checked>
@@ -903,6 +929,14 @@
             <input type="checkbox" id="setting-enrich-musicbrainz" name="enrich_musicbrainz">
             <span>Auto-enrich metadata via MusicBrainz (Picard tag standard)</span>
           </label>
+        </div>
+
+        <div class="maintenance-row">
+          <div>
+            <strong class="maintenance-title">Temporary Cache</strong>
+            <p id="cache-status-text" class="maintenance-meta">Checking temporary cache…</p>
+          </div>
+          <button type="button" id="clean-cache-btn" class="btn btn-secondary btn-sm">Clean Cache</button>
         </div>
 
         <div class="settings-extras">

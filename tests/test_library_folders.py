@@ -334,3 +334,76 @@ def test_windows_ico_is_bmp_encoded() -> None:
     with Image.open(ico_path) as im:
         sizes = im.info.get("sizes", set())
         assert (16, 16) in sizes and (32, 32) in sizes and (256, 256) in sizes
+
+
+def test_find_duplicates_and_safe_delete_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from needledrop.library import delete_library_tracks, find_duplicate_tracks
+
+    lib = tmp_path / "dup_music"
+    monkeypatch.setattr(download_manager, "base_dir", lib)
+
+    # Same-folder duplicate
+    _create_tagged_wav(
+        lib / "Artist A" / "Track One.wav",
+        title="Track One",
+        artists=["Artist A"],
+        album="Album A",
+        genre="Pop",
+    )
+    _create_tagged_wav(
+        lib / "Artist A" / "Track One (1).wav",
+        title="Track One",
+        artists=["Artist A"],
+        album="Album A",
+        genre="Pop",
+    )
+    (lib / "Artist A" / "Track One (1).lrc").write_text("[00:01.00] lyric", encoding="utf-8")
+
+    # Cross-folder playlist copy
+    _create_tagged_wav(
+        lib / "Album B" / "Track Two.wav",
+        title="Track Two",
+        artists=["Artist B"],
+        album="Album B",
+        genre="Rock",
+    )
+    _create_tagged_wav(
+        lib / "Playlist" / "Track Two.wav",
+        title="Track Two",
+        artists=["Artist B"],
+        album="Album B",
+        genre="Rock",
+    )
+
+    scan = find_duplicate_tracks(lib)
+    assert len(scan.groups) == 2
+    assert scan.total_duplicate_files == 2
+    # Same-folder group sorted first
+    assert scan.groups[0].same_folder is True
+    assert scan.groups[0].title == "Track One"
+    assert scan.groups[1].same_folder is False
+    assert scan.groups[1].title == "Track Two"
+
+    # Traversal attempt rejected
+    with pytest.raises(ValueError):
+        delete_library_tracks(lib, ["../outside.wav"])
+
+    client = TestClient(app)
+    res = client.get("/api/folders/duplicates")
+    assert res.status_code == 200
+    assert len(res.json()["groups"]) == 2
+
+    del_bad = client.post("/api/folders/delete", json={"source_paths": ["../escape.wav"]})
+    assert del_bad.status_code == 400
+
+    del_ok = client.post(
+        "/api/folders/delete",
+        json={"source_paths": ["Artist A/Track One (1).wav"]},
+    )
+    assert del_ok.status_code == 200
+    assert del_ok.json()["processed"] == 1
+    assert not (lib / "Artist A" / "Track One (1).wav").exists()
+    assert not (lib / "Artist A" / "Track One (1).lrc").exists()
+    assert (lib / "Artist A" / "Track One.wav").exists()

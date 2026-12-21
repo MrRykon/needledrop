@@ -7,6 +7,14 @@ cd "$ROOT_DIR"
 echo "Building NeedleDrop.app with PyInstaller..."
 pyinstaller --noconfirm --clean packaging/needledrop.spec
 
+echo "Signing NeedleDrop.app..."
+if [[ -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --deep --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" dist/NeedleDrop.app
+else
+  # Ad-hoc signature prevents Apple Silicon macOS from reporting the app as "damaged"
+  codesign --force --deep --sign - dist/NeedleDrop.app
+fi
+
 mkdir -p dist/installer
 DMG_PATH="dist/installer/NeedleDrop-macOS.dmg"
 rm -f "$DMG_PATH"

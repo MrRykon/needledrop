@@ -160,6 +160,7 @@ def test_api_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "save_lrc_file": True,
         "output_template": "{track_number} - {title}",
         "folder_structure": "artist_album",
+        "concurrent_downloads": 4,
         "skip_existing": False,
         "normalize_audio": True,
         "download_dir": str(tmp_path / "music"),
@@ -454,7 +455,7 @@ def test_download_manager_album_layout_desktop_and_web(
 
     mgr = DownloadManager(base_dir=music_dir)
 
-    def _fake_download(meta, dest_dir, stem, fmt, bitrate, ffmpeg_path, on_converting):  # type: ignore[no-untyped-def]
+    def _fake_download(meta, dest_dir, stem, fmt, bitrate, ffmpeg_path, on_converting, job_id=None):  # type: ignore[no-untyped-def]
         out = dest_dir / f"{stem}.{fmt.value}"
         _create_tiny_wav(out)
         on_converting()
@@ -680,7 +681,7 @@ def test_download_manager_album_creates_collection_folder_when_flat(
 
     mgr = DownloadManager(base_dir=music_dir)
 
-    def _fake_download(meta, dest_dir, stem, fmt, bitrate, ffmpeg_path, on_converting):  # type: ignore[no-untyped-def]
+    def _fake_download(meta, dest_dir, stem, fmt, bitrate, ffmpeg_path, on_converting, job_id=None):  # type: ignore[no-untyped-def]
         out = dest_dir / f"{stem}.{fmt.value}"
         _create_tiny_wav(out)
         on_converting()
@@ -693,3 +694,211 @@ def test_download_manager_album_creates_collection_folder_when_flat(
     assert out.parent == album_dir
     assert len(list(album_dir.glob("*.wav"))) == 2
     assert not list(music_dir.glob("*.wav"))
+
+
+def test_download_manager_pause_resume_cancel_and_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import time
+
+    from needledrop.models import JobStatus
+    from needledrop.server import download_manager
+
+    mgr = DownloadManager(base_dir=tmp_path)
+    job_id = "job-pr"
+    mgr._jobs[job_id] = JobStatus(job_id=job_id, status="fetching", total_tracks=2)
+    ev = threading.Event()
+    ev.set()
+    mgr._pause_events[job_id] = ev
+
+    paused = mgr.pause_job(job_id)
+    assert paused is not None and paused.status == "paused"
+
+    # Worker thread blocks while paused, then resumes cleanly
+    woke = threading.Event()
+
+    def _worker() -> None:
+        mgr._wait_if_paused(job_id)
+        woke.set()
+
+    t = threading.Thread(target=_worker)
+    t.start()
+    time.sleep(0.15)
+    assert not woke.is_set()
+
+    resumed = mgr.resume_job(job_id)
+    assert resumed is not None and resumed.status == "fetching"
+    t.join(timeout=2.0)
+    assert woke.is_set()
+
+    # Cancel while paused wakes blocked worker and raises _JobCancelledError
+    mgr.pause_job(job_id)
+    cancelled_seen = threading.Event()
+
+    def _cancel_worker() -> None:
+        from needledrop.downloader import _JobCancelledError
+
+        try:
+            mgr._wait_if_paused(job_id)
+        except _JobCancelledError:
+            cancelled_seen.set()
+
+    t2 = threading.Thread(target=_cancel_worker)
+    t2.start()
+    time.sleep(0.1)
+    cancelled = mgr.cancel_job(job_id)
+    assert cancelled is not None and cancelled.status == "cancelled"
+    t2.join(timeout=2.0)
+    assert cancelled_seen.is_set()
+
+    # Verify REST pause/resume routes
+    client = TestClient(app)
+    assert client.post("/api/jobs/nonexistent/pause").status_code == 404
+    assert client.post("/api/jobs/nonexistent/resume").status_code == 404
+
+    api_job_id = "job-api-pr"
+    download_manager._jobs[api_job_id] = JobStatus(job_id=api_job_id, status="fetching", total_tracks=1)
+    api_ev = threading.Event()
+    api_ev.set()
+    download_manager._pause_events[api_job_id] = api_ev
+    try:
+        r_pause = client.post(f"/api/jobs/{api_job_id}/pause")
+        assert r_pause.status_code == 200
+        assert r_pause.json()["status"] == "paused"
+        r_resume = client.post(f"/api/jobs/{api_job_id}/resume")
+        assert r_resume.status_code == 200
+        assert r_resume.json()["status"] == "fetching"
+    finally:
+        download_manager._jobs.pop(api_job_id, None)
+        download_manager._pause_events.pop(api_job_id, None)
+        download_manager._paused.discard(api_job_id)
+        download_manager._pause_prev_status.pop(api_job_id, None)
+
+
+def test_parallel_album_cover_cache_and_partial_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import requests
+
+    from needledrop.downloader import _COVER_CACHE, _fetch_cover_bytes
+    from needledrop.models import JobStatus
+
+    _COVER_CACHE.clear()
+    fetch_calls = 0
+
+    class _FakeResp:
+        def __enter__(self):  # type: ignore[no-untyped-def]
+            return self
+
+        def __exit__(self, *args):  # type: ignore[no-untyped-def]
+            return False
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_content(self, chunk_size: int = 65536):  # type: ignore[no-untyped-def]
+            yield b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake"
+
+    def _fake_get(url: str, timeout: int = 15, stream: bool = True):  # type: ignore[no-untyped-def]
+        nonlocal fetch_calls
+        fetch_calls += 1
+        return _FakeResp()
+
+    monkeypatch.setattr(requests, "get", _fake_get)
+    monkeypatch.setattr("needledrop.downloader.is_safe_public_http_url", lambda _u: True)
+    monkeypatch.setattr(
+        "needledrop.downloader.ensure_deno_runtime", lambda auto_download=True: {}
+    )
+    monkeypatch.setenv("NEEDLEDROP_DESKTOP_MODE", "1")
+
+    cover_url = "https://example.com/album-cover.png"
+    assert _fetch_cover_bytes(cover_url) is not None
+    assert _fetch_cover_bytes(cover_url) is not None
+    assert _fetch_cover_bytes(cover_url) is not None
+    assert fetch_calls == 1
+
+    music_dir = tmp_path / "music"
+    mgr = DownloadManager(base_dir=music_dir)
+
+    def _partial_download(
+        meta, dest_dir, stem, fmt, bitrate, ffmpeg_path, on_converting, job_id=None
+    ):  # type: ignore[no-untyped-def]
+        if meta.title == "Broken Track":
+            raise RuntimeError("transient upstream failure")
+        out = dest_dir / f"{stem}.{fmt.value}"
+        _create_tiny_wav(out)
+        on_converting()
+        return out
+
+    monkeypatch.setattr(mgr, "_download_single_track", _partial_download)
+    tracks = [
+        TrackMetadata(id="t1", title="Good 1", artists=["A"], album="Alb", cover_url=cover_url),
+        TrackMetadata(id="t2", title="Broken Track", artists=["A"], album="Alb", cover_url=cover_url),
+        TrackMetadata(id="t3", title="Good 2", artists=["A"], album="Alb", cover_url=cover_url),
+    ]
+    req = DownloadRequest(
+        tracks=tracks,
+        format=AudioFormat.wav,
+        folder_structure=FolderStructure.flat,
+        collection_folder="Alb",
+        concurrent_downloads=3,
+        embed_cover=True,
+        embed_lyrics=False,
+    )
+    mgr._jobs["job-par"] = JobStatus(job_id="job-par", total_tracks=3)
+    out = mgr._execute_sync("job-par", req)
+    assert out.parent == music_dir / "Alb"
+    assert mgr._job_dirs["job-par"] == music_dir / "Alb"
+    assert mgr._job_failed_counts["job-par"] == 1
+    assert len(list((music_dir / "Alb").glob("*.wav"))) == 2
+    assert fetch_calls == 1
+
+
+def test_maintenance_cache_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    fake_cache = tmp_path / "cache"
+    fake_spotdl_tmp = tmp_path / "spotdl_tmp"
+    (fake_cache / "bundles").mkdir(parents=True)
+    fake_spotdl_tmp.mkdir(parents=True)
+    (fake_cache / "bundles" / "old.zip").write_bytes(b"1234567890")
+    (fake_spotdl_tmp / "scratch.webm").write_bytes(b"abcdef")
+    # Library file must NEVER be touched
+    music_file = tmp_path / "keep.flac"
+    music_file.write_bytes(b"music-bytes")
+
+    monkeypatch.setattr(
+        "needledrop.downloader.get_app_paths",
+        lambda: SimpleNamespace(cache_dir=fake_cache),
+    )
+    monkeypatch.setattr("spotdl.utils.config.get_temp_path", lambda: fake_spotdl_tmp)
+
+    client = TestClient(app)
+    status = client.get("/api/maintenance/status")
+    assert status.status_code == 200
+    assert status.json()["cache_files"] == 2
+    assert status.json()["cache_bytes"] == 16
+
+    cleaned = client.post("/api/maintenance/clean-cache")
+    assert cleaned.status_code == 200
+    assert cleaned.json()["removed_files"] == 2
+    assert cleaned.json()["freed_bytes"] == 16
+    assert cleaned.json()["cache_files"] == 0
+    assert music_file.exists()
+
+
+def test_windows_version_info_parses_as_python_ast() -> None:
+    import ast
+
+    vi_path = Path("packaging/windows/version_info.txt")
+    assert vi_path.exists()
+    text = vi_path.read_text(encoding="utf-8")
+    tree = ast.parse(text, filename=str(vi_path))
+    assert any(
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "VSVersionInfo"
+        for node in tree.body
+    )

@@ -1157,6 +1157,105 @@ textarea:focus-visible {
   background: var(--err);
 }
 
+.queue-item[data-status="paused"] .progress-fill {
+  background: #d99124;
+}
+
+.queue-item[data-status="paused"] .queue-stage {
+  color: #d99124;
+}
+
+.maintenance-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+}
+
+.maintenance-title {
+  display: block;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.maintenance-meta {
+  margin: 0.15rem 0 0;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+.duplicates-panel {
+  margin-bottom: 1rem;
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+}
+
+.duplicates-panel[hidden] {
+  display: none;
+}
+
+.duplicates-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-bottom: 0.75rem;
+}
+
+.duplicates-actions {
+  display: flex;
+  gap: 0.45rem;
+}
+
+.duplicates-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+.dup-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 0.65rem 0.8rem;
+}
+
+.dup-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.dup-item-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.25rem 0;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+}
+
+.dup-item-path {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
 .queue-bottom {
   display: flex;
   flex-wrap: wrap;

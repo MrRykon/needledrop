@@ -18,10 +18,12 @@ from needledrop import __version__
 from needledrop.config.paths import get_app_paths, migrate_legacy_file
 from needledrop.downloader import (
     DownloadManager,
+    clean_temporary_cache,
     clear_history,
     default_library_dir,
     delete_history_entry,
     fetch_lyrics_preview,
+    get_cache_status,
     inspect_url,
     load_history,
     read_embedded_tags,
@@ -33,6 +35,8 @@ from needledrop.library import (
     _safe_resolve_inside,
     create_folder_and_populate,
     delete_folder_rule,
+    delete_library_tracks,
+    find_duplicate_tracks,
     organize_library,
     scan_library,
     sync_folder_rule,
@@ -43,8 +47,11 @@ from needledrop.models import (
     AudioTagsResponse,
     BatchInspectRequest,
     BatchInspectResponse,
+    CacheMaintenanceResponse,
     CreateFolderRequest,
+    DeleteTracksRequest,
     DownloadRequest,
+    DuplicatesScanResponse,
     EnrichMetadataResponse,
     FolderLibraryResponse,
     FolderOperationResponse,
@@ -219,6 +226,24 @@ async def download_endpoint(payload: DownloadRequest) -> JobStatus:
 async def job_status_endpoint(job_id: str) -> JobStatus:
     """Get the current snapshot of a download job."""
     job = download_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return job
+
+
+@app.post("/api/jobs/{job_id}/pause", response_model=JobStatus)
+async def pause_job_endpoint(job_id: str) -> JobStatus:
+    """Pause a queued or running download job."""
+    job = download_manager.pause_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return job
+
+
+@app.post("/api/jobs/{job_id}/resume", response_model=JobStatus)
+async def resume_job_endpoint(job_id: str) -> JobStatus:
+    """Resume a paused download job."""
+    job = download_manager.resume_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found.")
     return job
@@ -428,6 +453,41 @@ async def folder_audio_endpoint(path: str) -> FileResponse:
     if resolved.suffix.lower() not in AUDIO_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Unsupported audio file type.")
     return FileResponse(path=str(resolved))
+
+
+@app.get("/api/folders/duplicates", response_model=DuplicatesScanResponse)
+async def folder_duplicates_endpoint() -> DuplicatesScanResponse:
+    """Scan the active music library for duplicate artist+title tracks."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, find_duplicate_tracks, download_manager.base_dir)
+
+
+@app.post("/api/folders/delete", response_model=FolderOperationResponse)
+async def folder_delete_endpoint(payload: DeleteTracksRequest) -> FolderOperationResponse:
+    """Safely delete selected audio files (and matching .lrc sidecars) inside the active library."""
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None, delete_library_tracks, download_manager.base_dir, payload.source_paths
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not delete files: {exc}") from exc
+
+
+@app.get("/api/maintenance/status", response_model=CacheMaintenanceResponse)
+async def maintenance_status_endpoint() -> CacheMaintenanceResponse:
+    """Return size and file count of temporary NeedleDrop cache folders."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, get_cache_status)
+
+
+@app.post("/api/maintenance/clean-cache", response_model=CacheMaintenanceResponse)
+async def maintenance_clean_cache_endpoint() -> CacheMaintenanceResponse:
+    """Clean temporary download bundles and scratch files without touching user music or settings."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, clean_temporary_cache)
 
 
 @app.get("/api/settings", response_model=UserSettings)

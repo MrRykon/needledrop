@@ -146,3 +146,4 @@ temp/
 # VS Code
 .vscode
 *.txt
+!packaging/windows/version_info.txt

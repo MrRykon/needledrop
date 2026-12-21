@@ -27,6 +27,7 @@ const STAGE_LABELS = {
   fetching: "Fetching audio stream",
   converting: "FFmpeg lossless conversion",
   tagging: "Embedding cover art & metadata",
+  paused: "Paused",
   completed: "Ready to save",
   cancelled: "Cancelled",
   error: "Failed",
@@ -117,6 +118,7 @@ const state = {
   folderLib: null,
   activeFolderFilter: "__all__",
   selectedFolderTracks: new Set(),
+  selectedDupPaths: new Set(),
   cfSelectedTracks: new Set(),
   settings: {
     default_format: "flac",
@@ -126,6 +128,7 @@ const state = {
     save_lrc_file: false,
     output_template: "{artists} - {title}",
     folder_structure: "artist_album",
+    concurrent_downloads: 3,
     skip_existing: true,
     normalize_audio: false,
     enrich_musicbrainz: false,
@@ -295,6 +298,7 @@ const els = {
   settingLibraryDir: document.getElementById("setting-library-dir"),
   settingBrowseBtn: document.getElementById("setting-browse-btn"),
   settingFolderStructure: document.getElementById("setting-folder-structure"),
+  settingConcurrency: document.getElementById("setting-concurrency"),
   settingTemplate: document.getElementById("setting-template"),
   tokenChips: [...document.querySelectorAll(".token-chip")],
   templatePreview: document.getElementById("template-preview"),
@@ -304,6 +308,8 @@ const els = {
   settingSkipExisting: document.getElementById("setting-skip-existing"),
   settingNormalizeAudio: document.getElementById("setting-normalize-audio"),
   settingEnrichMusicbrainz: document.getElementById("setting-enrich-musicbrainz"),
+  cacheStatusText: document.getElementById("cache-status-text"),
+  cleanCacheBtn: document.getElementById("clean-cache-btn"),
   replaySplashBtn: document.getElementById("replay-splash-btn"),
   rerunSetupBtn: document.getElementById("rerun-setup-btn"),
   themeSystemLabel: document.getElementById("theme-system-label"),
@@ -487,6 +493,7 @@ document.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === ",") {
     e.preventDefault();
     if (!els.settingsDialog.open) els.settingsDialog.showModal();
+    loadCacheStatus();
     return;
   }
 
@@ -719,6 +726,9 @@ function applySettingsToControls(s, fallbackDir = "") {
   els.settingFormat.value = s.default_format;
   els.settingBitrate.value = s.bitrate;
   els.settingFolderStructure.value = s.folder_structure || "artist_album";
+  if (els.settingConcurrency) {
+    els.settingConcurrency.value = String(s.concurrent_downloads || 3);
+  }
   els.settingTemplate.value = s.output_template || "{artists} - {title}";
   els.settingLibraryDir.value = s.download_dir || fallbackDir;
   els.settingEmbedCover.checked = Boolean(s.embed_cover);
@@ -814,6 +824,42 @@ els.tokenChips.forEach((chip) => {
   el.addEventListener("change", renderTemplateSample);
 });
 
+async function loadCacheStatus() {
+  if (!els.cacheStatusText) return;
+  els.cacheStatusText.textContent = "Checking temporary cache…";
+  try {
+    const res = await fetch("/api/maintenance/status");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const size = data.cache_bytes ? formatBytes(data.cache_bytes) : "0 KB";
+    els.cacheStatusText.textContent = `${data.cache_files} temp file${data.cache_files === 1 ? "" : "s"} · ${size}`;
+  } catch {
+    els.cacheStatusText.textContent = "Temporary cache status unavailable";
+  }
+}
+
+if (els.openSettingsBtn) {
+  els.openSettingsBtn.addEventListener("click", () => loadCacheStatus());
+}
+
+if (els.cleanCacheBtn) {
+  els.cleanCacheBtn.addEventListener("click", async () => {
+    els.cleanCacheBtn.disabled = true;
+    try {
+      const res = await fetch("/api/maintenance/clean-cache", { method: "POST" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const freed = data.freed_bytes ? formatBytes(data.freed_bytes) : "0 KB";
+      showToast(`Cleaned ${data.removed_files} temp file${data.removed_files === 1 ? "" : "s"} (${freed} freed)`);
+      await loadCacheStatus();
+    } catch {
+      showToast("Could not clean temporary cache.");
+    } finally {
+      els.cleanCacheBtn.disabled = false;
+    }
+  });
+}
+
 els.settingsDialog.addEventListener("close", async () => {
   const action = els.settingsDialog.returnValue;
   els.settingsDialog.returnValue = "";
@@ -829,6 +875,7 @@ els.settingsDialog.addEventListener("close", async () => {
     default_format: els.settingFormat.value,
     bitrate: els.settingBitrate.value,
     folder_structure: els.settingFolderStructure.value,
+    concurrent_downloads: Number(els.settingConcurrency?.value || 3),
     download_dir: els.settingLibraryDir.value.trim(),
     output_template: els.settingTemplate.value.trim() || "{artists} - {title}",
     embed_cover: els.settingEmbedCover.checked,
@@ -1648,9 +1695,12 @@ function renderQueueItem(job) {
   meta.className = "mono-meta";
   if (job.status === "error" || job.status === "cancelled") {
     meta.textContent = job.error || (job.status === "cancelled" ? "Cancelled by user" : "Download failed");
+  } else if (job.status === "paused") {
+    meta.textContent = `Paused · ${job.completed_tracks}/${job.total_tracks} tracks`;
   } else if (job.status === "completed") {
     const size = job.file_size_bytes ? ` · ${formatBytes(job.file_size_bytes)}` : "";
-    meta.textContent = `${job.output_filename || "Completed"}${size}`;
+    const failedNote = job.failed_tracks > 0 ? ` · ${job.failed_tracks} failed` : "";
+    meta.textContent = `${job.output_filename || "Completed"}${size}${failedNote}`;
   } else {
     meta.textContent = `${job.completed_tracks}/${job.total_tracks} tracks · ${els.formatSelect.value.toUpperCase()}`;
   }
@@ -1661,6 +1711,24 @@ function renderQueueItem(job) {
 
   const isActive = ["queued", "fetching", "converting", "tagging"].includes(job.status);
   if (isActive) {
+    const pauseBtn = document.createElement("button");
+    pauseBtn.type = "button";
+    pauseBtn.className = "btn btn-secondary btn-sm";
+    pauseBtn.textContent = "Pause";
+    pauseBtn.addEventListener("click", () => pauseJob(job));
+    actions.append(pauseBtn);
+  }
+
+  if (job.status === "paused") {
+    const resumeBtn = document.createElement("button");
+    resumeBtn.type = "button";
+    resumeBtn.className = "btn btn-primary btn-sm";
+    resumeBtn.textContent = "Resume";
+    resumeBtn.addEventListener("click", () => resumeJob(job));
+    actions.append(resumeBtn);
+  }
+
+  if (isActive || job.status === "paused") {
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.className = "btn btn-ghost btn-sm";
@@ -1697,6 +1765,14 @@ function renderQueueItem(job) {
     }
 
     const bridge = desktopBridge();
+    if (bridge?.open_folder && job.download_dir) {
+      const openDirBtn = document.createElement("button");
+      openDirBtn.type = "button";
+      openDirBtn.className = "btn btn-ghost btn-sm";
+      openDirBtn.textContent = "Open Folder";
+      openDirBtn.addEventListener("click", () => bridge.open_folder(job.download_dir));
+      actions.append(openDirBtn);
+    }
     if (bridge?.reveal_file && job.file_path) {
       const revealBtn = document.createElement("button");
       revealBtn.type = "button";
@@ -1719,6 +1795,52 @@ function renderQueueItem(job) {
   if (actions.children.length > 0) bottom.append(actions);
   li.append(top, track, bottom);
   updateQueueBadge();
+}
+
+async function pauseJob(job) {
+  if (job.demo) {
+    const timers = state.demoTimers.get(job.job_id) || [];
+    timers.forEach((t) => clearTimeout(t));
+    state.demoTimers.delete(job.job_id);
+    const next = { ...job, status: "paused", prevStatus: job.status };
+    state.jobs.set(job.job_id, next);
+    renderQueueItem(next);
+    showToast("Demo download paused");
+    return;
+  }
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(job.job_id)}/pause`, { method: "POST" });
+    if (res.ok) {
+      const updated = await res.json();
+      state.jobs.set(job.job_id, updated);
+      renderQueueItem(updated);
+      showToast("Download paused");
+    }
+  } catch {
+    showToast("Could not pause job.");
+  }
+}
+
+async function resumeJob(job) {
+  if (job.demo) {
+    const next = { ...job, status: job.prevStatus || "fetching" };
+    state.jobs.set(job.job_id, next);
+    renderQueueItem(next);
+    scheduleDemoSteps(job.job_id, job.demoTracks || [], next.progress);
+    showToast("Demo download resumed");
+    return;
+  }
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(job.job_id)}/resume`, { method: "POST" });
+    if (res.ok) {
+      const updated = await res.json();
+      state.jobs.set(job.job_id, updated);
+      renderQueueItem(updated);
+      showToast("Download resumed");
+    }
+  } catch {
+    showToast("Could not resume job.");
+  }
 }
 
 async function cancelJob(job) {
@@ -1764,16 +1886,13 @@ async function retryJob(job) {
   }
 }
 
-function runDemoDownload(tracks) {
-  const jobId = `demo-${Date.now()}`;
+function scheduleDemoSteps(jobId, tracks, fromProgress = 0) {
   const fmt = els.formatSelect.value;
-  const label = tracks.length > 1 ? `${tracks.length} tracks` : tracks[0].title;
   const outName =
     tracks.length > 1
       ? `NeedleDrop_${tracks.length}_tracks.zip`
       : `${tracks[0].artists.join(", ")} - ${tracks[0].title}.${fmt}`;
-
-  const steps = [
+  const allSteps = [
     { status: "fetching", progress: 22, delay: 450 },
     { status: "converting", progress: 64, delay: 1150 },
     { status: "tagging", progress: 88, delay: 1750 },
@@ -1786,25 +1905,13 @@ function runDemoDownload(tracks) {
       file_size_bytes: Math.round(estimateTotalBytes(tracks, fmt, state.settings.bitrate)),
     },
   ];
-
-  const base = {
-    job_id: jobId,
-    status: "queued",
-    progress: 6,
-    current_track: label,
-    completed_tracks: 0,
-    total_tracks: tracks.length,
-    demo: true,
-    demoTracks: tracks,
-  };
-  state.jobs.set(jobId, base);
-  renderQueueItem(base);
-
+  const remaining = allSteps.filter((s) => s.progress > fromProgress);
+  const offset = remaining.length ? Math.max(0, remaining[0].delay - 400) : 0;
   const timers = [];
-  steps.forEach((step) => {
+  remaining.forEach((step) => {
     const tid = setTimeout(() => {
       const current = state.jobs.get(jobId);
-      if (!current || current.status === "cancelled") return;
+      if (!current || current.status === "cancelled" || current.status === "paused") return;
       const next = { ...current, ...step, demo: true, demoTracks: tracks };
       state.jobs.set(jobId, next);
       if (step.status === "completed") {
@@ -1824,10 +1931,28 @@ function runDemoDownload(tracks) {
         showToast("Demo download added to Library & History");
       }
       renderQueueItem(next);
-    }, step.delay);
+    }, step.delay - offset);
     timers.push(tid);
   });
   state.demoTimers.set(jobId, timers);
+}
+
+function runDemoDownload(tracks) {
+  const jobId = `demo-${Date.now()}`;
+  const label = tracks.length > 1 ? `${tracks.length} tracks` : tracks[0].title;
+  const base = {
+    job_id: jobId,
+    status: "queued",
+    progress: 6,
+    current_track: label,
+    completed_tracks: 0,
+    total_tracks: tracks.length,
+    demo: true,
+    demoTracks: tracks,
+  };
+  state.jobs.set(jobId, base);
+  renderQueueItem(base);
+  scheduleDemoSteps(jobId, tracks, 6);
 }
 
 function streamJob(jobId) {
@@ -2228,6 +2353,7 @@ els.downloadBtn.addEventListener("click", async () => {
         output_template: state.settings.output_template,
         folder_structure: state.settings.folder_structure || "artist_album",
         collection_folder: collectionFolder,
+        concurrent_downloads: Number(state.settings.concurrent_downloads || 3),
         skip_existing: state.settings.skip_existing !== false,
         normalize_audio: Boolean(state.settings.normalize_audio),
         enrich_musicbrainz: Boolean(state.settings.enrich_musicbrainz),
@@ -2362,6 +2488,12 @@ const folderEls = {
   openRootBtn: document.getElementById("folders-open-root-btn"),
   newFolderBtn: document.getElementById("new-folder-btn"),
   openOrganizeBtn: document.getElementById("open-organize-btn"),
+  duplicatesBtn: document.getElementById("folders-duplicates-btn"),
+  dupPanel: document.getElementById("duplicates-panel"),
+  dupSummary: document.getElementById("duplicates-summary"),
+  dupList: document.getElementById("duplicates-list"),
+  dupDeleteBtn: document.getElementById("duplicates-delete-btn"),
+  dupCloseBtn: document.getElementById("duplicates-close-btn"),
   foldersList: document.getElementById("folders-list"),
   activeTitle: document.getElementById("folders-active-title"),
   activeMeta: document.getElementById("folders-active-meta"),
@@ -3027,6 +3159,116 @@ folderEls.selectAll.addEventListener("change", () => {
 folderEls.moveBtn.addEventListener("click", () => transferSelectedTracks("move"));
 folderEls.copyBtn.addEventListener("click", () => transferSelectedTracks("copy"));
 folderEls.syncActiveBtn.addEventListener("click", () => syncFolderRule(folderEls.syncActiveBtn.dataset.ruleId));
+
+function updateDupDeleteButton() {
+  if (!folderEls.dupDeleteBtn) return;
+  const count = state.selectedDupPaths.size;
+  folderEls.dupDeleteBtn.disabled = count === 0;
+  folderEls.dupDeleteBtn.textContent = count > 0 ? `Remove Selected (${count})` : "Remove Selected";
+}
+
+async function scanForDuplicates() {
+  if (!folderEls.dupPanel || !folderEls.dupList || !folderEls.dupSummary) return;
+  folderEls.dupPanel.hidden = false;
+  folderEls.dupSummary.textContent = "Scanning library for duplicate tracks…";
+  folderEls.dupList.innerHTML = "";
+  state.selectedDupPaths.clear();
+  updateDupDeleteButton();
+
+  try {
+    const res = await fetch("/api/folders/duplicates");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (!data.groups.length) {
+      folderEls.dupSummary.textContent = "No duplicate tracks found in this library.";
+      return;
+    }
+    const reclaim = data.reclaimable_bytes ? formatBytes(data.reclaimable_bytes) : "0 KB";
+    folderEls.dupSummary.textContent = `${data.groups.length} group${data.groups.length === 1 ? "" : "s"} · ${data.total_duplicate_files} extra cop${data.total_duplicate_files === 1 ? "y" : "ies"} (${reclaim})`;
+
+    data.groups.forEach((group) => {
+      const card = document.createElement("div");
+      card.className = "dup-group";
+
+      const head = document.createElement("div");
+      head.className = "dup-group-head";
+      const title = document.createElement("span");
+      title.textContent = `${group.artist} — ${group.title}`;
+      const badge = document.createElement("span");
+      badge.className = group.same_folder ? "badge-mono badge-accent" : "badge-mono";
+      badge.textContent = group.same_folder ? "SAME FOLDER" : "PLAYLIST COPY";
+      head.append(title, badge);
+      card.append(head);
+
+      group.items.forEach((item, idx) => {
+        const row = document.createElement("label");
+        row.className = "dup-item-row";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.value = item.rel_path;
+        // Pre-select extra copies only when they live in the exact same folder
+        if (group.same_folder && idx > 0) {
+          cb.checked = true;
+          state.selectedDupPaths.add(item.rel_path);
+        }
+        cb.addEventListener("change", () => {
+          if (cb.checked) state.selectedDupPaths.add(item.rel_path);
+          else state.selectedDupPaths.delete(item.rel_path);
+          updateDupDeleteButton();
+        });
+        const pathEl = document.createElement("span");
+        pathEl.className = "dup-item-path";
+        pathEl.textContent = item.rel_path;
+        pathEl.title = item.rel_path;
+        const meta = document.createElement("span");
+        meta.className = "mono-meta";
+        const sz = item.file_size_bytes ? formatBytes(item.file_size_bytes) : "";
+        meta.textContent = `${(item.format || "").toUpperCase()} ${sz}`.trim();
+        row.append(cb, pathEl, meta);
+        card.append(row);
+      });
+
+      folderEls.dupList.append(card);
+    });
+    updateDupDeleteButton();
+  } catch (err) {
+    folderEls.dupSummary.textContent = `Could not scan duplicates: ${err.message}`;
+  }
+}
+
+if (folderEls.duplicatesBtn) {
+  folderEls.duplicatesBtn.addEventListener("click", scanForDuplicates);
+}
+if (folderEls.dupCloseBtn) {
+  folderEls.dupCloseBtn.addEventListener("click", () => {
+    folderEls.dupPanel.hidden = true;
+    state.selectedDupPaths.clear();
+    updateDupDeleteButton();
+  });
+}
+if (folderEls.dupDeleteBtn) {
+  folderEls.dupDeleteBtn.addEventListener("click", async () => {
+    const paths = [...state.selectedDupPaths];
+    if (!paths.length) return;
+    if (!window.confirm(`Permanently delete ${paths.length} selected duplicate file${paths.length === 1 ? "" : "s"} from disk?`)) {
+      return;
+    }
+    try {
+      const res = await fetch("/api/folders/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source_paths: paths }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      showToast(`Removed ${data.processed} duplicate file${data.processed === 1 ? "" : "s"}`);
+      await loadFoldersLibrary();
+      await scanForDuplicates();
+    } catch (err) {
+      showToast(`Could not remove files: ${err.message}`);
+    }
+  });
+}
 
 // Light-dismiss fallback for browsers without <dialog closedby="any">
 if (!("closedBy" in HTMLDialogElement.prototype)) {
