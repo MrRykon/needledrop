@@ -125,7 +125,7 @@ const state = {
     embed_lyrics: true,
     save_lrc_file: false,
     output_template: "{artists} - {title}",
-    folder_structure: "flat",
+    folder_structure: "artist_album",
     skip_existing: true,
     normalize_audio: false,
     enrich_musicbrainz: false,
@@ -195,6 +195,10 @@ const els = {
   downloadBtnLabel: document.getElementById("download-btn-label"),
   toggleEditorBtn: document.getElementById("toggle-editor-btn"),
   toggleLyricsBtn: document.getElementById("toggle-lyrics-btn"),
+  collectionFolderRow: document.getElementById("collection-folder-row"),
+  createCollectionFolder: document.getElementById("create-collection-folder"),
+  createCollectionFolderLabel: document.getElementById("create-collection-folder-label"),
+  collectionFolderName: document.getElementById("collection-folder-name"),
   tagEditorPanel: document.getElementById("tag-editor-panel"),
   tagEditingTarget: document.getElementById("tag-editing-target"),
   tagTitle: document.getElementById("tag-title"),
@@ -272,6 +276,7 @@ const els = {
   setupNextBtn: document.getElementById("setup-next-btn"),
   setupFormat: document.getElementById("setup-format"),
   setupLibraryDir: document.getElementById("setup-library-dir"),
+  setupFolderStructure: document.getElementById("setup-folder-structure"),
   setupBrowseBtn: document.getElementById("setup-browse-btn"),
   setupEmbedCover: document.getElementById("setup-embed-cover"),
   setupEmbedLyrics: document.getElementById("setup-embed-lyrics"),
@@ -675,7 +680,7 @@ function renderSetupStep(step) {
 
 function renderTemplateSample() {
   const baseDir = (els.settingLibraryDir.value.trim() || state.health?.download_dir || "~/Music/NeedleDrop").replace(/\/+$/, "");
-  const struct = els.settingFolderStructure.value || "flat";
+  const struct = els.settingFolderStructure.value || "artist_album";
   const fmt = els.settingFormat.value || "flac";
   const tmpl = els.settingTemplate.value.trim() || "{artists} - {title}";
   const sample = {
@@ -698,6 +703,9 @@ function renderTemplateSample() {
 function openSetupWizard() {
   els.setupFormat.value = state.settings.default_format;
   els.setupLibraryDir.value = state.settings.download_dir || state.health?.download_dir || "~/Music/NeedleDrop";
+  if (els.setupFolderStructure) {
+    els.setupFolderStructure.value = state.settings.folder_structure || "artist_album";
+  }
   els.setupEmbedCover.checked = state.settings.embed_cover;
   els.setupEmbedLyrics.checked = state.settings.embed_lyrics;
   els.setupSaveLrc.checked = state.settings.save_lrc_file;
@@ -710,7 +718,7 @@ function applySettingsToControls(s, fallbackDir = "") {
   els.formatSelect.value = s.default_format;
   els.settingFormat.value = s.default_format;
   els.settingBitrate.value = s.bitrate;
-  els.settingFolderStructure.value = s.folder_structure || "flat";
+  els.settingFolderStructure.value = s.folder_structure || "artist_album";
   els.settingTemplate.value = s.output_template || "{artists} - {title}";
   els.settingLibraryDir.value = s.download_dir || fallbackDir;
   els.settingEmbedCover.checked = Boolean(s.embed_cover);
@@ -760,6 +768,7 @@ els.setupNextBtn.addEventListener("click", async () => {
     ...state.settings,
     default_format: els.setupFormat.value,
     download_dir: els.setupLibraryDir.value.trim(),
+    folder_structure: els.setupFolderStructure?.value || state.settings.folder_structure || "artist_album",
     embed_cover: els.setupEmbedCover.checked,
     embed_lyrics: els.setupEmbedLyrics.checked,
     save_lrc_file: els.setupSaveLrc.checked,
@@ -998,6 +1007,29 @@ function renderInspector(payload, isDemo = false) {
     els.tracklistPanel.hidden = true;
     els.downloadBtnLabel.textContent = isDemo ? "Simulate Download" : "Download Lossless";
     els.downloadBtn.disabled = false;
+  }
+
+  const src = String(payload.source || "");
+  const isAlbum = src.endsWith("_album");
+  const isPlaylist = src.endsWith("_playlist");
+  const showCollectionFolder = isMulti || isAlbum || isPlaylist;
+  if (els.collectionFolderRow && els.createCollectionFolder && els.collectionFolderName) {
+    if (showCollectionFolder) {
+      els.collectionFolderRow.hidden = false;
+      if (els.createCollectionFolderLabel) {
+        els.createCollectionFolderLabel.textContent = isPlaylist
+          ? "Save in playlist folder"
+          : isAlbum
+            ? "Save in album folder"
+            : "Save in folder";
+      }
+      els.createCollectionFolder.checked = true;
+      els.collectionFolderName.disabled = false;
+      els.collectionFolderName.value = payload.collection_title || primary.album || primary.title || "";
+    } else {
+      els.collectionFolderRow.hidden = true;
+      els.collectionFolderName.value = "";
+    }
   }
 
   updateInspectorFormatBadge();
@@ -2161,6 +2193,12 @@ els.selectAllTracks.addEventListener("change", () => {
   updateSelectionSummary();
 });
 
+if (els.createCollectionFolder && els.collectionFolderName) {
+  els.createCollectionFolder.addEventListener("change", () => {
+    els.collectionFolderName.disabled = !els.createCollectionFolder.checked;
+  });
+}
+
 els.downloadBtn.addEventListener("click", async () => {
   if (!state.inspected) return;
   const selectedTracks = state.inspected.tracks.filter((t) => state.selectedIds.has(t.id));
@@ -2169,6 +2207,12 @@ els.downloadBtn.addEventListener("click", async () => {
     runDemoDownload(selectedTracks);
     return;
   }
+  const useCollectionFolder =
+    els.collectionFolderRow &&
+    !els.collectionFolderRow.hidden &&
+    els.createCollectionFolder?.checked &&
+    els.collectionFolderName?.value.trim();
+  const collectionFolder = useCollectionFolder ? els.collectionFolderName.value.trim() : null;
   hideAlert();
   try {
     const res = await fetch("/api/download", {
@@ -2182,7 +2226,8 @@ els.downloadBtn.addEventListener("click", async () => {
         embed_lyrics: state.settings.embed_lyrics,
         save_lrc_file: els.saveLrcInline.checked,
         output_template: state.settings.output_template,
-        folder_structure: state.settings.folder_structure || "flat",
+        folder_structure: state.settings.folder_structure || "artist_album",
+        collection_folder: collectionFolder,
         skip_existing: state.settings.skip_existing !== false,
         normalize_audio: Boolean(state.settings.normalize_audio),
         enrich_musicbrainz: Boolean(state.settings.enrich_musicbrainz),

@@ -882,6 +882,45 @@ textarea:focus-visible {
   margin-top: 0.3rem;
 }
 
+.collection-folder-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-top: 0.65rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+}
+
+.collection-folder-row[hidden] {
+  display: none;
+}
+
+.collection-folder-input {
+  flex: 1 1 200px;
+  min-width: 160px;
+  padding: 0.38rem 0.65rem;
+  font-size: 0.85rem;
+  font-family: var(--font-sans);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs, 6px);
+  transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+
+.collection-folder-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.collection-folder-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* Tag Editor & Lyrics Panel */
 .tag-editor-panel,
 .lyrics-panel {

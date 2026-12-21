@@ -558,3 +558,138 @@ def test_bundled_runtime_data_available_offline() -> None:
     assert Path(certifi.where()).is_file()
     session = CurlSession()
     session.close()
+
+
+def test_resolve_track_dir_collection_folder_and_album_artist(tmp_path: Path) -> None:
+    collab_meta = TrackMetadata(
+        id="t1",
+        title="Distancia",
+        artists=["Maisak", "Justin Quiles"],
+        album="Vallenatico pa la Disco",
+        album_artist="Maisak",
+        source=SourceType.spotify_album,
+    )
+    # album_artist takes precedence over artists[0]
+    collab_meta_guest_first = collab_meta.model_copy(
+        update={"artists": ["Justin Quiles", "Maisak"]}
+    )
+    assert (
+        resolve_track_dir(tmp_path, FolderStructure.artist_album, collab_meta_guest_first)
+        == tmp_path / "Maisak" / "Vallenatico pa la Disco"
+    )
+
+    # collection_folder creates album folder even when folder_structure is flat
+    assert (
+        resolve_track_dir(
+            tmp_path,
+            FolderStructure.flat,
+            collab_meta,
+            collection_folder="Vallenatico pa la Disco",
+        )
+        == tmp_path / "Vallenatico pa la Disco"
+    )
+    # Does not double-nest under album or artist_album
+    assert (
+        resolve_track_dir(
+            tmp_path,
+            FolderStructure.album,
+            collab_meta,
+            collection_folder="Vallenatico pa la Disco",
+        )
+        == tmp_path / "Vallenatico pa la Disco"
+    )
+    assert (
+        resolve_track_dir(
+            tmp_path,
+            FolderStructure.artist_album,
+            collab_meta_guest_first,
+            collection_folder="Vallenatico pa la Disco",
+        )
+        == tmp_path / "Maisak" / "Vallenatico pa la Disco"
+    )
+
+    # Playlist keeps all tracks together in one folder regardless of artist_album
+    playlist_meta = TrackMetadata(
+        id="p1",
+        title="Song One",
+        artists=["Various Artist"],
+        album="Some Album",
+        source=SourceType.spotify_playlist,
+    )
+    assert (
+        resolve_track_dir(
+            tmp_path,
+            FolderStructure.artist_album,
+            playlist_meta,
+            collection_folder="Gym Mix",
+        )
+        == tmp_path / "Gym Mix"
+    )
+
+    # Path traversal characters are sanitized safely inside base_dir
+    safe_dir = resolve_track_dir(
+        tmp_path,
+        FolderStructure.flat,
+        collab_meta,
+        collection_folder="../evil/name",
+    )
+    assert safe_dir.parent == tmp_path
+    assert ".." not in safe_dir.name or safe_dir.resolve().is_relative_to(tmp_path.resolve())
+    assert safe_dir.resolve().is_relative_to(tmp_path.resolve())
+
+
+def test_download_manager_album_creates_collection_folder_when_flat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from needledrop.models import JobStatus
+
+    music_dir = tmp_path / "music"
+    monkeypatch.setenv("NEEDLEDROP_DESKTOP_MODE", "1")
+    monkeypatch.setattr(
+        "needledrop.downloader.ensure_deno_runtime", lambda auto_download=True: {}
+    )
+
+    tracks = [
+        TrackMetadata(
+            id="a1",
+            title="Dejarte Ir",
+            artists=["Maisak"],
+            album="Vallenatico pa la Disco",
+            album_artist="Maisak",
+            track_number=1,
+            source=SourceType.spotify_album,
+        ),
+        TrackMetadata(
+            id="a2",
+            title="3 Minutos",
+            artists=["Maisak"],
+            album="Vallenatico pa la Disco",
+            album_artist="Maisak",
+            track_number=2,
+            source=SourceType.spotify_album,
+        ),
+    ]
+    req = DownloadRequest(
+        tracks=tracks,
+        format=AudioFormat.wav,
+        folder_structure=FolderStructure.flat,
+        collection_folder="Vallenatico pa la Disco",
+        embed_cover=False,
+        embed_lyrics=False,
+    )
+
+    mgr = DownloadManager(base_dir=music_dir)
+
+    def _fake_download(meta, dest_dir, stem, fmt, bitrate, ffmpeg_path, on_converting):  # type: ignore[no-untyped-def]
+        out = dest_dir / f"{stem}.{fmt.value}"
+        _create_tiny_wav(out)
+        on_converting()
+        return out
+
+    monkeypatch.setattr(mgr, "_download_single_track", _fake_download)
+    mgr._jobs["job-album"] = JobStatus(job_id="job-album", total_tracks=2)
+    out = mgr._execute_sync("job-album", req)
+    album_dir = music_dir / "Vallenatico pa la Disco"
+    assert out.parent == album_dir
+    assert len(list(album_dir.glob("*.wav"))) == 2
+    assert not list(music_dir.glob("*.wav"))

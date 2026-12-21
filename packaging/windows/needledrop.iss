@@ -2,7 +2,7 @@
 ; Bundles Python runtime, spotDL, yt-dlp, Mutagen, and FFmpeg — zero manual prerequisites.
 
 #define MyAppName "NeedleDrop"
-#define MyAppVersion "0.2.1"
+#define MyAppVersion "0.2.2"
 #define MyAppPublisher "MrRykon"
 #define MyAppURL "https://github.com/MrRykon/needledrop"
 #define MyAppExeName "NeedleDrop.exe"

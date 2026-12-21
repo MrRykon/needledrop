@@ -119,7 +119,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleDisplayName": "NeedleDrop",
             "CFBundleName": "NeedleDrop",
-            "CFBundleShortVersionString": "0.2.1",
+            "CFBundleShortVersionString": "0.2.2",
             "NSHighResolutionCapable": True,
         },
     )

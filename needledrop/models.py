@@ -136,6 +136,7 @@ class DownloadRequest(BaseModel):
     save_lrc_file: bool = False
     output_template: str = "{artists} - {title}"
     folder_structure: FolderStructure = FolderStructure.flat
+    collection_folder: Optional[str] = None
     skip_existing: bool = True
     normalize_audio: bool = False
     enrich_musicbrainz: bool = False
@@ -243,7 +244,7 @@ class UserSettings(BaseModel):
     embed_lyrics: bool = True
     save_lrc_file: bool = False
     output_template: str = "{artists} - {title}"
-    folder_structure: FolderStructure = FolderStructure.flat
+    folder_structure: FolderStructure = FolderStructure.artist_album
     skip_existing: bool = True
     normalize_audio: bool = False
     enrich_musicbrainz: bool = False

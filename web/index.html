@@ -291,6 +291,19 @@
                   Preview Lyrics
                 </button>
               </div>
+              <div id="collection-folder-row" class="collection-folder-row" hidden>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="create-collection-folder" checked>
+                  <span id="create-collection-folder-label">Save in album folder</span>
+                </label>
+                <input
+                  type="text"
+                  id="collection-folder-name"
+                  class="collection-folder-input"
+                  aria-label="Album or playlist folder name"
+                  placeholder="Folder name"
+                >
+              </div>
             </div>
           </div>
 
@@ -707,6 +720,16 @@
               <input type="text" id="setup-library-dir" placeholder="~/Music/NeedleDrop">
               <button type="button" id="setup-browse-btn" class="btn btn-secondary btn-sm">Browse…</button>
             </div>
+          </div>
+
+          <div class="tag-field">
+            <label for="setup-folder-structure">Library Folder Organization</label>
+            <select id="setup-folder-structure">
+              <option value="artist_album" selected>Artist / Album subfolders (Recommended)</option>
+              <option value="album">Album subfolder</option>
+              <option value="artist">Artist subfolder</option>
+              <option value="flat">Flat (all tracks in library root)</option>
+            </select>
           </div>
 
           <div class="setting-checks">

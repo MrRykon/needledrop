@@ -35,7 +35,7 @@ No Python install. No terminal commands. No hunting down FFmpeg. **Everything is
 | **macOS** | [NeedleDrop-macOS.dmg](https://github.com/MrRykon/needledrop/releases/latest/download/NeedleDrop-macOS.dmg) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, Picard tag support, `.app` bundle |
 | **Linux (x64)** | [NeedleDrop-Linux-x64.tar.gz](https://github.com/MrRykon/needledrop/releases/latest/download/NeedleDrop-Linux-x64.tar.gz) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, Picard tag support, `.desktop` entry |
 
-> [Browse all releases & release notes](https://github.com/MrRykon/needledrop/releases/latest) · Push a version tag (`git tag v0.2.1 && git push origin v0.2.1`) or trigger the **Release Desktop App** GitHub Action to build, smoke-test, and publish all three installers automatically in CI.
+> [Browse all releases & release notes](https://github.com/MrRykon/needledrop/releases/latest) · Push a version tag (`git tag v0.2.2 && git push origin v0.2.2`) or trigger the **Release Desktop App** GitHub Action to build, smoke-test, and publish all three installers automatically in CI.
 
 ---
 

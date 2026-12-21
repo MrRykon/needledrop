@@ -302,16 +302,32 @@ def render_output_stem(template: str, meta: TrackMetadata) -> str:
 
 
 def resolve_track_dir(
-    base_dir: Path, folder_structure: FolderStructure, meta: TrackMetadata
+    base_dir: Path,
+    folder_structure: FolderStructure,
+    meta: TrackMetadata,
+    collection_folder: Optional[str] = None,
 ) -> Path:
     """Resolve and create the target directory for a track based on folder organization."""
     primary_artist = sanitize_filename(
-        meta.artists[0] if meta.artists else "Unknown Artist",
+        meta.album_artist or (meta.artists[0] if meta.artists else "Unknown Artist"),
         fallback="Unknown Artist",
     )
     album_name = sanitize_filename(meta.album or "Singles", fallback="Singles")
 
-    if folder_structure == FolderStructure.artist:
+    cleaned_collection = (collection_folder or "").strip()
+    if cleaned_collection:
+        safe_collection = sanitize_filename(cleaned_collection, fallback=album_name)
+        is_playlist = meta.source in {
+            SourceType.spotify_playlist,
+            SourceType.youtube_playlist,
+            SourceType.apple_music_playlist,
+            SourceType.amazon_music_playlist,
+        }
+        if is_playlist or folder_structure in {FolderStructure.flat, FolderStructure.album}:
+            target = base_dir / safe_collection
+        else:
+            target = base_dir / primary_artist / safe_collection
+    elif folder_structure == FolderStructure.artist:
         target = base_dir / primary_artist
     elif folder_structure == FolderStructure.album:
         target = base_dir / album_name
@@ -1455,7 +1471,12 @@ class DownloadManager:
             base_pct = int((idx / total) * 100)
             slice_pct = 100 / total
             stem = render_output_stem(req.output_template, meta)
-            track_dir = resolve_track_dir(job_dir, req.folder_structure, meta)
+            track_dir = resolve_track_dir(
+                job_dir,
+                req.folder_structure,
+                meta,
+                collection_folder=req.collection_folder,
+            )
             existing = track_dir / f"{stem}.{req.format.value}"
 
             if req.skip_existing and existing.exists() and existing.stat().st_size > 0:
