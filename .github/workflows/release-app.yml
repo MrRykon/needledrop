@@ -5,6 +5,14 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "macOS runner image (macos-15 or macos-latest)"
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-latest
 
 permissions:
   contents: write
@@ -82,7 +90,9 @@ jobs:
             dist/installer/NeedleDrop-Portable-Windows-x64.zip
 
   build-macos:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    continue-on-error: true
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -131,13 +141,22 @@ jobs:
 
   publish-release:
     needs: [build-windows, build-macos, build-linux]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build-linux.result == 'success' && needs.build-windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+      - name: Check available artifacts
+        id: check
+        run: |
+          if find artifacts -iname "*mac*" -o -iname "*.dmg" | grep -q .; then
+            echo "has_macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_macos=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::macOS artifact missing due to runner capacity/timeout (actions/runner-images#15291). Publishing Linux and Windows artifacts."
+          fi
       - name: Generate SHA-256 checksums
         run: |
           (cd artifacts && sha256sum NeedleDrop-* > SHA256SUMS.txt)
@@ -146,7 +165,11 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: artifacts/*
-      - uses: softprops/action-gh-release@v2
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
+          fail_on_unmatched_files: false
           generate_release_notes: true
+          append_body: true
+          body: ${{ steps.check.outputs.has_macos == 'false' && '> **Note:** The macOS binary (`NeedleDrop-macOS.dmg`) is temporarily pending due to GitHub Actions macOS runner capacity (`actions/runner-images#15291`). Linux and Windows installers are available now.' || '' }}

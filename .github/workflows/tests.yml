@@ -14,10 +14,12 @@ jobs:
     # *.spotify.json files, any other network access fails the test.
     if: "!contains(github.event.commits[0].message, '[skip ci]')"
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.platform == 'macos-15' || matrix.platform == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        platform: [ubuntu-latest, macos-latest, windows-latest]
+        platform: [ubuntu-latest, macos-15, windows-latest]
         python-version: ["3.11"]
 
     steps:
