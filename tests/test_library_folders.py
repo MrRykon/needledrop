@@ -407,3 +407,296 @@ def test_find_duplicates_and_safe_delete_api(
     assert not (lib / "Artist A" / "Track One (1).wav").exists()
     assert not (lib / "Artist A" / "Track One (1).lrc").exists()
     assert (lib / "Artist A" / "Track One.wav").exists()
+
+
+def _make_png_bytes() -> bytes:
+    import io
+
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), color=(232, 98, 58)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_in_place_tag_editing_and_cover_serving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from needledrop.downloader import read_embedded_cover, read_embedded_lyrics, read_embedded_tags
+    from needledrop.library import update_library_track_tags
+    from needledrop.models import UpdateFileTagsRequest
+
+    lib = tmp_path / "lib"
+    wav_path = _create_tagged_wav(
+        lib / "Album" / "Song.wav",
+        title="Original Title",
+        artists=["Artist One"],
+        album="First Album",
+        genre="Rock",
+        year=2025,
+    )
+    png = _make_png_bytes()
+    embed_metadata(
+        wav_path,
+        TrackMetadata(
+            id="orig",
+            title="Original Title",
+            artists=["Artist One"],
+            album="First Album",
+            genre="Rock",
+            year=2025,
+            isrc="USXX11111111",
+        ),
+        cover_bytes=png,
+        lyrics="[00:01.00] Keep these lyrics intact",
+    )
+
+    monkeypatch.setattr(download_manager, "base_dir", lib)
+    client = TestClient(app)
+
+    # Serve embedded cover
+    cov_res = client.get("/api/folders/cover", params={"path": "Album/Song.wav"})
+    assert cov_res.status_code == 200
+    assert cov_res.headers["content-type"].startswith("image/")
+    assert cov_res.content == png
+
+    # Reject traversal and SSRF cover URL
+    assert client.get("/api/folders/tags", params={"path": "../secret.wav"}).status_code == 400
+    bad_ssrf = client.post(
+        "/api/folders/tags",
+        json={"rel_path": "Album/Song.wav", "title": "X", "cover_url": "http://127.0.0.1/evil.png"},
+    )
+    assert bad_ssrf.status_code == 400
+
+    # Read tags & update tags in-place (clearing genre/isrc, updating title/artists/album)
+    get_res = client.get("/api/folders/tags", params={"path": "Album/Song.wav"})
+    assert get_res.status_code == 200
+    assert get_res.json()["title"] == "Original Title"
+
+    upd_res = client.post(
+        "/api/folders/tags",
+        json={
+            "rel_path": "Album/Song.wav",
+            "title": "Edited Title",
+            "artists": ["New Artist", "Feat Guest"],
+            "album": "Edited Album",
+            "album_artist": "New Artist",
+            "year": 2026,
+            "track_number": 2,
+            "genre": "",
+            "label": "Test Label",
+            "isrc": "",
+        },
+    )
+    assert upd_res.status_code == 200
+    updated = read_embedded_tags(wav_path)
+    assert updated.title == "Edited Title"
+    assert updated.artists == ["New Artist", "Feat Guest"]
+    assert updated.album == "Edited Album"
+    assert updated.album_artist == "New Artist"
+    assert updated.year == 2026
+    assert updated.track_number == 2
+    assert updated.genre == ""
+    assert updated.label == "Test Label"
+    assert updated.isrc is None
+    # Existing cover & lyrics preserved!
+    assert read_embedded_cover(wav_path) is not None
+    assert read_embedded_lyrics(wav_path) == "[00:01.00] Keep these lyrics intact"
+
+    # Also verify direct helper rejects missing file
+    with pytest.raises(FileNotFoundError):
+        update_library_track_tags(lib, UpdateFileTagsRequest(rel_path="Album/Missing.wav", title="A"))
+
+
+def test_convert_library_tracks_real_ffmpeg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from needledrop.downloader import (
+        read_embedded_cover,
+        read_embedded_lyrics,
+        read_embedded_tags,
+        resolve_ffmpeg_path,
+    )
+
+    ffmpeg_path, _ = resolve_ffmpeg_path()
+    assert ffmpeg_path is not None
+
+    lib = tmp_path / "lib"
+    src_wav = _create_tagged_wav(
+        lib / "Master" / "Demo.wav",
+        title="Studio Master",
+        artists=["Harborline"],
+        album="Tape One",
+        genre="Ambient",
+        year=2026,
+        lrc="[00:02.00] Hello world",
+    )
+    png = _make_png_bytes()
+    embed_metadata(
+        src_wav,
+        TrackMetadata(
+            id="demo",
+            title="Studio Master",
+            artists=["Harborline"],
+            album="Tape One",
+            genre="Ambient",
+            year=2026,
+        ),
+        cover_bytes=png,
+        lyrics="[00:02.00] Hello world",
+    )
+
+    monkeypatch.setattr(download_manager, "base_dir", lib)
+    monkeypatch.setattr("needledrop.downloader.HISTORY_FILE", tmp_path / "history.json")
+    client = TestClient(app)
+
+    # Convert WAV -> FLAC keeping original
+    r_flac = client.post(
+        "/api/folders/convert",
+        json={"source_paths": ["Master/Demo.wav"], "target_format": "flac", "keep_originals": True},
+    )
+    assert r_flac.status_code == 200
+    data = r_flac.json()
+    assert data["converted"] == 1
+    assert data["failed"] == 0
+    flac_rel = data["output_paths"][0]
+    flac_path = lib / flac_rel
+    assert src_wav.exists()
+    assert flac_path.exists()
+    assert flac_path.with_suffix(".lrc").exists()
+    tags = read_embedded_tags(flac_path)
+    assert tags.title == "Studio Master"
+    assert tags.genre == "Ambient"
+    assert read_embedded_cover(flac_path) is not None
+    assert read_embedded_lyrics(flac_path) == "[00:02.00] Hello world"
+
+    # Same-format conversion without normalize skips cleanly
+    r_skip = client.post(
+        "/api/folders/convert",
+        json={"source_paths": [flac_rel], "target_format": "flac", "keep_originals": True},
+    )
+    assert r_skip.status_code == 200
+    assert r_skip.json()["skipped"] == 1
+    assert r_skip.json()["converted"] == 0
+
+    # Convert FLAC -> MP3 replacing original and updating history
+    clear_history()
+    append_history(
+        HistoryEntry(
+            id="hist-1",
+            title="Studio Master",
+            artists=["Harborline"],
+            format=AudioFormat.flac,
+            file_path=str(flac_path),
+            output_filename=flac_path.name,
+        )
+    )
+    r_mp3 = client.post(
+        "/api/folders/convert",
+        json={"source_paths": [flac_rel], "target_format": "mp3", "bitrate": "192k", "keep_originals": False},
+    )
+    assert r_mp3.status_code == 200
+    assert r_mp3.json()["converted"] == 1
+    mp3_path = lib / r_mp3.json()["output_paths"][0]
+    assert not flac_path.exists()
+    assert mp3_path.exists()
+    mp3_tags = read_embedded_tags(mp3_path)
+    assert mp3_tags.title == "Studio Master"
+    assert read_embedded_cover(mp3_path) is not None
+    assert load_history()[0].file_path == str(mp3_path)
+
+    # Convert MP3 -> OPUS into explicit output subfolder
+    r_opus = client.post(
+        "/api/folders/convert",
+        json={
+            "source_paths": [r_mp3.json()["output_paths"][0]],
+            "target_format": "opus",
+            "bitrate": "128k",
+            "keep_originals": True,
+            "output_folder": "Portable",
+        },
+    )
+    assert r_opus.status_code == 200
+    assert r_opus.json()["converted"] == 1
+    assert (lib / "Portable" / "Demo.opus").exists()
+
+
+def test_rename_delete_empty_and_export_m3u8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from needledrop.library import load_folder_rules, rename_library_folder
+
+    lib = tmp_path / "lib"
+    rules_file = tmp_path / "rules.json"
+    wav_path = _create_tagged_wav(
+        lib / "Chill Mix" / "Calm.wav",
+        title="Calm Waves",
+        artists=["Sora Vale"],
+        album="Night",
+        genre="Ambient",
+    )
+    empty_dir = lib / "Empty Box"
+    empty_dir.mkdir(parents=True)
+
+    monkeypatch.setattr(download_manager, "base_dir", lib)
+    monkeypatch.setattr("needledrop.library.FOLDER_RULES_FILE", rules_file)
+    monkeypatch.setattr("needledrop.downloader.HISTORY_FILE", tmp_path / "history.json")
+    clear_history()
+    append_history(
+        HistoryEntry(
+            id="h-rn",
+            title="Calm Waves",
+            artists=["Sora Vale"],
+            format=AudioFormat.wav,
+            file_path=str(wav_path),
+            output_filename=wav_path.name,
+        )
+    )
+
+    # Attach a rule to Chill Mix
+    create_folder_and_populate(
+        lib,
+        CreateFolderRequest(
+            name="Chill Mix",
+            action="copy",
+            auto_apply=True,
+            apply_to_existing=False,
+            genres=["Ambient"],
+        ),
+        rules_file=rules_file,
+    )
+
+    client = TestClient(app)
+
+    # Export M3U8
+    m3u_res = client.get("/api/folders/playlist.m3u8", params={"folder": "Chill Mix"})
+    assert m3u_res.status_code == 200
+    assert "#EXTM3U" in m3u_res.text
+    assert "Sora Vale - Calm Waves" in m3u_res.text
+    assert "Chill Mix/Calm.wav" in m3u_res.text
+
+    # Rename folder via API (and check rule + history updated)
+    rn_res = client.post(
+        "/api/folders/rename",
+        json={"folder": "Chill Mix", "new_name": "Late Night"},
+    )
+    assert rn_res.status_code == 200
+    assert rn_res.json()["folder"] == "Late Night"
+    assert (lib / "Late Night" / "Calm.wav").exists()
+    assert not (lib / "Chill Mix").exists()
+    assert load_folder_rules(rules_file)[0].relative_path == "Late Night"
+    assert load_history()[0].file_path == str(lib / "Late Night" / "Calm.wav")
+
+    # Traversal rejected
+    with pytest.raises(ValueError):
+        rename_library_folder(lib, "Late Night", "../escape", rules_file=rules_file)
+
+    # Cannot delete root or non-empty folder
+    assert client.post("/api/folders/delete-folder", json={"folder": ""}).status_code in {400, 422}
+    assert client.post("/api/folders/delete-folder", json={"folder": "."}).status_code == 400
+    assert client.post("/api/folders/delete-folder", json={"folder": "Late Night"}).status_code == 400
+
+    # Can delete empty folder
+    del_empty = client.post("/api/folders/delete-folder", json={"folder": "Empty Box"})
+    assert del_empty.status_code == 200
+    assert del_empty.json()["deleted"] is True
+    assert not empty_dir.exists()
+

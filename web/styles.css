@@ -2518,9 +2518,14 @@ dialog::backdrop {
 
 .folders-sidebar-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.45rem;
   margin-bottom: 0.85rem;
+}
+
+.folders-sidebar-actions .btn {
+  width: 100%;
+  justify-content: center;
 }
 
 .folders-sidebar-title {
@@ -2974,4 +2979,118 @@ dialog::backdrop {
     grid-template-columns: 1fr;
   }
 }
+
+/* v0.4.0 — Queue Toolbar, Folder Actions, Mini-Player Transport & Studio Dialogs */
+.queue-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.folders-main-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.btn-danger-outline {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 45%, var(--border));
+}
+
+@media (hover: hover) {
+  .btn-danger-outline:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--err) 12%, transparent);
+    border-color: var(--err);
+  }
+}
+
+.mp-transport {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.mp-transport button,
+.queue-header-actions button,
+.folders-main-actions button {
+  min-inline-size: 28px;
+  min-block-size: 28px;
+}
+
+.mp-transport [aria-pressed="true"],
+.mp-right [aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  color: var(--accent);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+@media (forced-colors: active) {
+  .mp-transport [aria-pressed="true"],
+  .mp-right [aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    color: Highlight;
+  }
+}
+
+.mp-queue-pos {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.mp-speed-btn {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding-inline: 0.45rem;
+}
+
+.file-tag-dialog {
+  max-width: min(640px, 94vw);
+}
+
+.fte-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.fte-grid .tag-field-full {
+  grid-column: 1 / -1;
+}
+
+.fte-footer-left {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.dialog-footer-split {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.dialog-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+@media (max-width: 640px) {
+  .fte-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .folders-main-actions {
+    justify-content: flex-start;
+  }
+}
+
 

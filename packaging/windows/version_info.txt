@@ -2,8 +2,8 @@
 # Windows PE VersionInfo metadata for NeedleDrop.exe (reduces heuristic AV false positives).
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(0, 3, 0, 0),
-    prodvers=(0, 3, 0, 0),
+    filevers=(0, 4, 0, 0),
+    prodvers=(0, 4, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -19,12 +19,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'MrRykon'),
             StringStruct('FileDescription', 'NeedleDrop - Lossless Audio & Metadata Studio'),
-            StringStruct('FileVersion', '0.3.0'),
+            StringStruct('FileVersion', '0.4.0'),
             StringStruct('InternalName', 'NeedleDrop'),
             StringStruct('LegalCopyright', 'MIT License - MrRykon'),
             StringStruct('OriginalFilename', 'NeedleDrop.exe'),
             StringStruct('ProductName', 'NeedleDrop'),
-            StringStruct('ProductVersion', '0.3.0'),
+            StringStruct('ProductVersion', '0.4.0'),
           ]
         )
       ]

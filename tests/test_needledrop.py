@@ -902,3 +902,86 @@ def test_windows_version_info_parses_as_python_ast() -> None:
         and node.value.func.id == "VSVersionInfo"
         for node in tree.body
     )
+
+
+def test_download_manager_eta_and_retry_failed_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import time
+
+    from needledrop.downloader import DownloadManager
+    from needledrop.models import AudioFormat, DownloadRequest, JobStatus, TrackMetadata
+
+    music_dir = tmp_path / "music"
+    mgr = DownloadManager(base_dir=music_dir)
+    monkeypatch.setattr("needledrop.downloader.resolve_ffmpeg_path", lambda: ("/usr/bin/ffmpeg", "system"))
+    monkeypatch.setattr("needledrop.downloader.ensure_deno_runtime", lambda auto_download=True: {})
+    monkeypatch.setattr("needledrop.downloader.embed_metadata", lambda *a, **kw: None)
+    monkeypatch.setattr("needledrop.downloader._fetch_cover_bytes", lambda url: None)
+
+    def _fake_download(meta, dest_dir, stem, fmt, bitrate, ffmpeg_path, on_converting, job_id=None):
+        time.sleep(0.05)
+        if meta.id == "t2":
+            raise RuntimeError("transient stream failure")
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        out = dest_dir / f"{stem}.{fmt.value}"
+        out.write_bytes(b"RIFFdata")
+        return out
+
+    monkeypatch.setattr(mgr, "_download_single_track", _fake_download)
+
+    tracks = [
+        TrackMetadata(id="t1", title="One", artists=["Art"], album="Alb", source_url="https://example.com/1"),
+        TrackMetadata(id="t2", title="Two", artists=["Art"], album="Alb", source_url="https://example.com/2"),
+        TrackMetadata(id="t3", title="Three", artists=["Art"], album="Alb", source_url="https://example.com/3"),
+    ]
+    req = DownloadRequest(
+        tracks=tracks,
+        format=AudioFormat.wav,
+        concurrent_downloads=1,
+        embed_cover=False,
+        embed_lyrics=False,
+    )
+    mgr._requests["job-eta"] = req
+    mgr._jobs["job-eta"] = JobStatus(job_id="job-eta", total_tracks=3)
+    observed_etas: list[int] = []
+    orig_update = mgr._update
+
+    def _spy_update(job_id: str, **kwargs):
+        if kwargs.get("eta_seconds") is not None:
+            observed_etas.append(kwargs["eta_seconds"])
+        orig_update(job_id, **kwargs)
+
+    monkeypatch.setattr(mgr, "_update", _spy_update)
+    mgr._execute_sync("job-eta", req)
+
+    assert len(observed_etas) >= 1
+    assert all(e >= 1 for e in observed_etas)
+    assert [t.id for t in mgr._job_failed_tracks["job-eta"]] == ["t2"]
+
+    # Verify retry_job(failed_only=True) re-enqueues only failed track t2
+    enqueued_reqs: list[DownloadRequest] = []
+
+    def _fake_enqueue(r: DownloadRequest) -> JobStatus:
+        enqueued_reqs.append(r)
+        return JobStatus(job_id="job-retry-2", total_tracks=len(r.tracks))
+
+    monkeypatch.setattr(mgr, "enqueue", _fake_enqueue)
+    retried = mgr.retry_job("job-eta", failed_only=True)
+    assert retried is not None
+    assert len(enqueued_reqs) == 1
+    assert [t.id for t in enqueued_reqs[0].tracks] == ["t2"]
+
+    # Verify REST route passes failed_only query param
+    from needledrop import server
+
+    monkeypatch.setattr(server.download_manager, "retry_job", lambda jid, failed_only=False: (
+        JobStatus(job_id=f"{jid}-{failed_only}", total_tracks=1)
+    ))
+    client = TestClient(app)
+    resp = client.post("/api/jobs/job-eta/retry?failed_only=true")
+    assert resp.status_code == 200
+    assert resp.json()["job_id"] == "job-eta-True"
+    assert asyncio.iscoroutinefunction(server.retry_job_endpoint)
+

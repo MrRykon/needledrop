@@ -2,7 +2,7 @@
 ; Bundles Python runtime, spotDL, yt-dlp, Mutagen, and FFmpeg — zero manual prerequisites.
 
 #define MyAppName "NeedleDrop"
-#define MyAppVersion "0.3.0"
+#define MyAppVersion "0.4.0"
 #define MyAppPublisher "MrRykon"
 #define MyAppURL "https://github.com/MrRykon/needledrop"
 #define MyAppExeName "NeedleDrop.exe"
@@ -16,7 +16,7 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
 AppCopyright=MIT License - {#MyAppPublisher}
-VersionInfoVersion=0.3.0.0
+VersionInfoVersion=0.4.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} Lossless Audio Studio Installer
 VersionInfoProductName={#MyAppName}

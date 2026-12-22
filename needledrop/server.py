@@ -11,7 +11,7 @@ from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from needledrop import __version__
@@ -26,6 +26,7 @@ from needledrop.downloader import (
     get_cache_status,
     inspect_url,
     load_history,
+    read_embedded_cover,
     read_embedded_tags,
     resolve_ffmpeg_path,
     sanitize_filename,
@@ -33,14 +34,19 @@ from needledrop.downloader import (
 from needledrop.library import (
     AUDIO_EXTENSIONS,
     _safe_resolve_inside,
+    convert_library_tracks,
     create_folder_and_populate,
+    delete_empty_folder,
     delete_folder_rule,
     delete_library_tracks,
+    export_folder_m3u,
     find_duplicate_tracks,
     organize_library,
+    rename_library_folder,
     scan_library,
     sync_folder_rule,
     transfer_tracks,
+    update_library_track_tags,
 )
 from needledrop.metadata import PicardMetadataEnricher, find_picard_binary
 from needledrop.models import (
@@ -48,7 +54,10 @@ from needledrop.models import (
     BatchInspectRequest,
     BatchInspectResponse,
     CacheMaintenanceResponse,
+    ConvertTracksRequest,
+    ConvertTracksResponse,
     CreateFolderRequest,
+    DeleteFolderRequest,
     DeleteTracksRequest,
     DownloadRequest,
     DuplicatesScanResponse,
@@ -63,8 +72,10 @@ from needledrop.models import (
     LyricsResponse,
     OrganizeLibraryRequest,
     ProviderCapabilities,
+    RenameFolderRequest,
     TrackMetadata,
     TransferTracksRequest,
+    UpdateFileTagsRequest,
     UserSettings,
 )
 from needledrop.providers.registry import create_default_registry
@@ -259,9 +270,9 @@ async def cancel_job_endpoint(job_id: str) -> JobStatus:
 
 
 @app.post("/api/jobs/{job_id}/retry", response_model=JobStatus)
-async def retry_job_endpoint(job_id: str) -> JobStatus:
-    """Retry a previously submitted download job."""
-    job = download_manager.retry_job(job_id)
+async def retry_job_endpoint(job_id: str, failed_only: bool = False) -> JobStatus:
+    """Retry a previously submitted download job (or only failed tracks when failed_only=true)."""
+    job = download_manager.retry_job(job_id, failed_only=failed_only)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found.")
     return job
@@ -474,6 +485,130 @@ async def folder_delete_endpoint(payload: DeleteTracksRequest) -> FolderOperatio
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not delete files: {exc}") from exc
+
+
+@app.get("/api/folders/tags", response_model=AudioTagsResponse)
+async def folder_get_tags_endpoint(path: str) -> AudioTagsResponse:
+    """Read embedded Mutagen tags and audio specs for a library file."""
+    try:
+        resolved = _safe_resolve_inside(download_manager.base_dir, path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not resolved.exists() or not resolved.is_file():
+        raise HTTPException(status_code=404, detail="Audio file not found.")
+    if resolved.suffix.lower() not in AUDIO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported audio file type.")
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, read_embedded_tags, resolved)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/folders/tags", response_model=AudioTagsResponse)
+async def folder_update_tags_endpoint(payload: UpdateFileTagsRequest) -> AudioTagsResponse:
+    """Edit embedded Mutagen tags in-place on a library file."""
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None, update_library_track_tags, download_manager.base_dir, payload
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not update tags: {exc}") from exc
+
+
+@app.get("/api/folders/cover")
+async def folder_cover_endpoint(path: str) -> Response:
+    """Serve embedded cover artwork bytes for a library audio file."""
+    try:
+        resolved = _safe_resolve_inside(download_manager.base_dir, path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not resolved.exists() or not resolved.is_file():
+        raise HTTPException(status_code=404, detail="Audio file not found.")
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(None, read_embedded_cover, resolved)
+    if result is None:
+        raise HTTPException(status_code=404, detail="No embedded cover art found.")
+    data, mime = result
+    return Response(content=data, media_type=mime, headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/folders/convert", response_model=ConvertTracksResponse)
+async def folder_convert_endpoint(payload: ConvertTracksRequest) -> ConvertTracksResponse:
+    """Convert selected library tracks to another audio format via bundled FFmpeg."""
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None, convert_library_tracks, download_manager.base_dir, payload
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/folders/rename", response_model=FolderOperationResponse)
+async def folder_rename_endpoint(payload: RenameFolderRequest) -> FolderOperationResponse:
+    """Rename a subfolder inside the active library and update rules/history."""
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None,
+            rename_library_folder,
+            download_manager.base_dir,
+            payload.folder,
+            payload.new_name,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not rename folder: {exc}") from exc
+
+
+@app.post("/api/folders/delete-folder")
+async def folder_delete_empty_endpoint(payload: DeleteFolderRequest) -> dict[str, Any]:
+    """Delete an empty subfolder inside the active library."""
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None, delete_empty_folder, download_manager.base_dir, payload.folder
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not delete folder: {exc}") from exc
+
+
+@app.get("/api/folders/playlist.m3u8")
+async def folder_playlist_m3u_endpoint(folder: str = "__all__") -> Response:
+    """Export tracks in the active library (or a subfolder) as an #EXTM3U playlist."""
+    try:
+        loop = asyncio.get_running_loop()
+        content = await loop.run_in_executor(
+            None, export_folder_m3u, download_manager.base_dir, folder
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    raw_name = (
+        "NeedleDrop-Library"
+        if folder in {"__all__", ""}
+        else folder.replace("\\", "/").split("/")[-1]
+    )
+    safe_name = sanitize_filename(raw_name, fallback="playlist") + ".m3u8"
+    return Response(
+        content=content,
+        media_type="audio/x-mpegurl",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+    )
 
 
 @app.get("/api/maintenance/status", response_model=CacheMaintenanceResponse)

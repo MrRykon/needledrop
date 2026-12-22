@@ -389,7 +389,11 @@
       <section id="queue-section" class="container queue-section" aria-labelledby="queue-heading" hidden>
         <div class="section-header">
           <h2 id="queue-heading" class="section-heading">Download Queue</h2>
-          <button type="button" id="clear-queue-btn" class="text-action">Clear completed</button>
+          <div class="queue-header-actions" role="toolbar" focusgroup="toolbar wrap" aria-label="Queue actions">
+            <button type="button" id="pause-all-btn" class="btn btn-secondary btn-sm" hidden>Pause All</button>
+            <button type="button" id="resume-all-btn" class="btn btn-primary btn-sm" hidden>Resume All</button>
+            <button type="button" id="clear-queue-btn" class="text-action">Clear completed</button>
+          </div>
         </div>
         <ul id="queue-list" class="queue-list" role="list"></ul>
       </section>
@@ -542,7 +546,13 @@
               <h2 id="folders-active-title" class="folders-active-title">All Music</h2>
               <p id="folders-active-meta" class="folders-active-meta">0 tracks</p>
             </div>
-            <button type="button" id="folders-sync-active-btn" class="btn btn-secondary btn-sm" hidden>Sync Rule Now</button>
+            <div class="folders-main-actions" role="toolbar" focusgroup="toolbar wrap" aria-label="Folder actions">
+              <button type="button" id="folders-play-all-btn" class="btn btn-secondary btn-sm">Play Folder</button>
+              <button type="button" id="folders-export-m3u-btn" class="btn btn-ghost btn-sm">Export .m3u8</button>
+              <button type="button" id="folders-rename-btn" class="btn btn-ghost btn-sm" hidden>Rename</button>
+              <button type="button" id="folders-delete-folder-btn" class="btn btn-ghost btn-sm btn-danger-outline" hidden>Delete Empty</button>
+              <button type="button" id="folders-sync-active-btn" class="btn btn-secondary btn-sm" hidden>Sync Rule Now</button>
+            </div>
           </div>
 
           <section id="duplicates-panel" class="duplicates-panel" aria-labelledby="duplicates-heading" hidden>
@@ -579,6 +589,8 @@
             <select id="folders-target-select" class="folders-target-select"></select>
             <button type="button" id="folders-move-btn" class="btn btn-secondary btn-sm">Move Here</button>
             <button type="button" id="folders-copy-btn" class="btn btn-primary btn-sm">Duplicate (Copy) Here</button>
+            <button type="button" id="folders-convert-btn" class="btn btn-secondary btn-sm">Convert…</button>
+            <button type="button" id="folders-bulk-delete-btn" class="btn btn-ghost btn-sm btn-danger-outline">Delete</button>
           </div>
 
           <div id="folders-empty" class="empty-state empty-compact" hidden>
@@ -608,6 +620,7 @@
           <span id="mp-artist" class="mp-artist">Artist</span>
         </div>
         <span id="mp-format" class="badge-mono">FLAC</span>
+        <span id="mp-queue-pos" class="mp-queue-pos" hidden>1 / 1</span>
         <div class="mp-meter" aria-hidden="true">
           <span class="mp-bar"></span>
           <span class="mp-bar"></span>
@@ -618,15 +631,26 @@
       </div>
 
       <div class="mp-controls">
-        <button type="button" id="mp-prev-btn" class="btn btn-ghost btn-sm mp-step-btn" aria-label="Previous track" title="Previous">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
-        </button>
-        <button type="button" id="mp-play-btn" class="btn btn-secondary btn-sm" aria-label="Play or pause preview">
-          Play
-        </button>
-        <button type="button" id="mp-next-btn" class="btn btn-ghost btn-sm mp-step-btn" aria-label="Next track" title="Next">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
-        </button>
+        <div class="mp-transport" role="toolbar" focusgroup="toolbar wrap" aria-label="Playback controls">
+          <button type="button" id="mp-shuffle-btn" class="btn btn-ghost btn-sm mp-step-btn" aria-pressed="false" aria-label="Shuffle queue" title="Shuffle (S)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+          </button>
+          <button type="button" id="mp-prev-btn" class="btn btn-ghost btn-sm mp-step-btn" aria-label="Previous track" title="Previous (P)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+          </button>
+          <button type="button" id="mp-play-btn" class="btn btn-secondary btn-sm" aria-label="Play or pause preview" title="Play / Pause (Space)">
+            Play
+          </button>
+          <button type="button" id="mp-next-btn" class="btn btn-ghost btn-sm mp-step-btn" aria-label="Next track" title="Next (N)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
+          </button>
+          <button type="button" id="mp-repeat-btn" class="btn btn-ghost btn-sm mp-step-btn" aria-pressed="false" aria-label="Repeat: Off" title="Repeat (R)">
+            <span id="mp-repeat-label">Off</span>
+          </button>
+          <button type="button" id="mp-speed-btn" class="btn btn-ghost btn-sm mp-speed-btn" aria-label="Playback speed 1x" title="Cycle playback speed">
+            1×
+          </button>
+        </div>
         <span id="mp-time" class="mono-meta">0:00</span>
         <input type="range" id="mp-seek" class="studio-slider mp-seek" min="0" max="100" value="0" aria-label="Seek audio preview">
         <span id="mp-duration" class="mono-meta">0:00</span>
@@ -980,8 +1004,13 @@
           <pre id="tags-lyrics-pre" class="lyrics-content"></pre>
         </div>
       </div>
-      <div class="dialog-footer">
-        <button type="submit" value="close" class="btn btn-secondary">Close</button>
+      <div class="dialog-footer dialog-footer-split">
+        <div class="fte-footer-left">
+          <button type="button" id="tags-edit-btn" class="btn btn-primary btn-sm" hidden>Edit Tags</button>
+        </div>
+        <div class="dialog-footer-right">
+          <button type="submit" value="close" class="btn btn-secondary">Close</button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -1004,6 +1033,9 @@
           <div class="shortcut-row"><dt><kbd>2</kbd></dt><dd>Switch to Library &amp; History</dd></div>
           <div class="shortcut-row"><dt><kbd>3</kbd></dt><dd>Switch to Manage Folders</dd></div>
           <div class="shortcut-row"><dt><kbd>Space</kbd></dt><dd>Play / pause audio preview</dd></div>
+          <div class="shortcut-row"><dt><kbd>N</kbd> / <kbd>P</kbd></dt><dd>Next / previous track</dd></div>
+          <div class="shortcut-row"><dt><kbd>S</kbd> / <kbd>R</kbd></dt><dd>Toggle shuffle / cycle repeat</dd></div>
+          <div class="shortcut-row"><dt><kbd>M</kbd> / <kbd>L</kbd></dt><dd>Mute audio / toggle synced lyrics</dd></div>
           <div class="shortcut-row"><dt><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>,</kbd></dt><dd>Open Settings</dd></div>
           <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Open keyboard shortcuts</dd></div>
           <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close open dialog</dd></div>
@@ -1185,6 +1217,175 @@
       <div class="dialog-footer">
         <button type="submit" value="cancel" class="btn btn-secondary">Cancel</button>
         <button type="submit" value="organize" class="btn btn-primary">Organize Now</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native In-Place File Tag Editor Dialog -->
+  <dialog id="file-tag-editor-dialog" class="settings-dialog file-tag-dialog" closedby="any" aria-labelledby="fte-title">
+    <form method="dialog" id="fte-form" class="dialog-form">
+      <div class="dialog-header">
+        <h1 id="fte-title" class="dialog-title">Edit File Tags</h1>
+        <button type="submit" value="cancel" class="icon-close" aria-label="Close tag editor">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <div class="tags-hero">
+          <img id="fte-cover" src="/assets/demo-cover.jpg" alt="" width="64" height="64">
+          <div class="tags-hero-info">
+            <strong id="fte-filename" class="tags-track-title">Track</strong>
+            <span id="fte-path-status" class="mono-meta">Reading embedded Mutagen tags…</span>
+          </div>
+        </div>
+        <div id="fte-specs" class="tags-specs" aria-label="Audio specifications"></div>
+        <div class="fte-grid">
+          <div class="tag-field tag-field-full">
+            <label for="fte-input-title">Title</label>
+            <input type="text" id="fte-input-title" required autofocus>
+          </div>
+          <div class="tag-field tag-field-full">
+            <label for="fte-input-artists">Artists <span class="mono-meta">(comma-separated)</span></label>
+            <input type="text" id="fte-input-artists" placeholder="Artist 1, Artist 2">
+          </div>
+          <div class="tag-field">
+            <label for="fte-input-album">Album</label>
+            <input type="text" id="fte-input-album">
+          </div>
+          <div class="tag-field">
+            <label for="fte-input-album-artist">Album Artist</label>
+            <input type="text" id="fte-input-album-artist">
+          </div>
+          <div class="tag-field">
+            <label for="fte-input-year">Year</label>
+            <input type="number" id="fte-input-year" min="1900" max="2100">
+          </div>
+          <div class="tag-field">
+            <label for="fte-input-track">Track #</label>
+            <input type="number" id="fte-input-track" min="1">
+          </div>
+          <div class="tag-field">
+            <label for="fte-input-genre">Genre</label>
+            <input type="text" id="fte-input-genre">
+          </div>
+          <div class="tag-field">
+            <label for="fte-input-label">Label</label>
+            <input type="text" id="fte-input-label">
+          </div>
+          <div class="tag-field">
+            <label for="fte-input-isrc">ISRC</label>
+            <input type="text" id="fte-input-isrc" placeholder="USRC17607839">
+          </div>
+          <div class="tag-field tag-field-full">
+            <label for="fte-input-cover-url">Replace Cover Art URL <span class="mono-meta">(optional)</span></label>
+            <input type="url" id="fte-input-cover-url" placeholder="https://… (leave blank to keep embedded cover)">
+          </div>
+        </div>
+      </div>
+      <div class="dialog-footer dialog-footer-split">
+        <div class="fte-footer-left">
+          <button type="button" id="fte-enrich-btn" class="btn btn-ghost btn-sm">Enrich via MusicBrainz</button>
+        </div>
+        <div class="dialog-footer-right">
+          <button type="submit" value="cancel" class="btn btn-secondary">Cancel</button>
+          <button type="submit" value="save" id="fte-save-btn" class="btn btn-primary">Save Tags</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Batch Format Converter Dialog -->
+  <dialog id="convert-dialog" class="settings-dialog" closedby="any" aria-labelledby="convert-title">
+    <form method="dialog" id="convert-form" class="dialog-form">
+      <div class="dialog-header">
+        <h1 id="convert-title" class="dialog-title">Convert Audio Format</h1>
+        <button type="submit" value="cancel" class="icon-close" aria-label="Close converter">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <p id="convert-count-note" class="panel-note">Converting 0 selected tracks with bundled FFmpeg while preserving tags, cover art, and lyrics.</p>
+        <div class="setting-row">
+          <div class="tag-field">
+            <label for="conv-format">Target Format</label>
+            <select id="conv-format" autofocus>
+              <option value="mp3">MP3 (libmp3lame)</option>
+              <option value="flac">FLAC (Lossless)</option>
+              <option value="opus">OPUS (libopus)</option>
+              <option value="m4a">M4A (AAC)</option>
+              <option value="alac">ALAC (.m4a Lossless)</option>
+              <option value="wav">WAV (Uncompressed PCM)</option>
+            </select>
+          </div>
+          <div class="tag-field">
+            <label for="conv-bitrate">Bitrate (lossy formats)</label>
+            <select id="conv-bitrate">
+              <option value="auto">Auto (Best quality)</option>
+              <option value="320k">320 kbps</option>
+              <option value="256k">256 kbps</option>
+              <option value="192k">192 kbps</option>
+              <option value="128k">128 kbps</option>
+            </select>
+          </div>
+        </div>
+        <div class="tag-field">
+          <label for="conv-output-folder">Output Folder</label>
+          <select id="conv-output-folder">
+            <option value="">Same folder as original</option>
+          </select>
+        </div>
+        <label class="checkbox-label">
+          <input type="checkbox" id="conv-normalize">
+          <span>Normalize loudness with FFmpeg (EBU R128 -14 LUFS)</span>
+        </label>
+        <fieldset class="setting-group">
+          <legend class="setting-legend">Original Files</legend>
+          <div class="action-choice-grid" role="radiogroup" aria-label="Original files handling">
+            <label class="action-choice-card">
+              <input type="radio" name="conv_keep" value="keep" checked>
+              <strong>Keep Original Files</strong>
+              <span>Saves converted copies beside originals (or in target folder).</span>
+            </label>
+            <label class="action-choice-card">
+              <input type="radio" name="conv_keep" value="replace">
+              <strong>Replace Originals</strong>
+              <span>Deletes source files after conversion succeeds and updates history.</span>
+            </label>
+          </div>
+        </fieldset>
+      </div>
+      <div class="dialog-footer">
+        <button type="submit" value="cancel" class="btn btn-secondary">Cancel</button>
+        <button type="submit" value="convert" id="conv-submit-btn" class="btn btn-primary">Convert Now</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Rename Folder Dialog -->
+  <dialog id="rename-folder-dialog" class="settings-dialog" closedby="any" aria-labelledby="rename-folder-title">
+    <form method="dialog" id="rename-folder-form" class="dialog-form">
+      <div class="dialog-header">
+        <h1 id="rename-folder-title" class="dialog-title">Rename Folder</h1>
+        <button type="submit" value="cancel" class="icon-close" aria-label="Close rename folder dialog">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <p id="rename-folder-current" class="panel-note">Current folder: —</p>
+        <div class="tag-field">
+          <label for="rename-folder-input">New Folder Name</label>
+          <input type="text" id="rename-folder-input" required autofocus>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <button type="submit" value="cancel" class="btn btn-secondary">Cancel</button>
+        <button type="submit" value="rename" class="btn btn-primary">Rename Folder</button>
       </div>
     </form>
   </dialog>

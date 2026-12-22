@@ -109,6 +109,12 @@ const state = {
   historyFormat: "all",
   historySort: "newest",
   currentPlayerEntryId: null,
+  activePlayerEntry: null,
+  playerQueue: [],
+  playerIndex: -1,
+  playerShuffle: false,
+  playerRepeat: "off",
+  playerSpeed: 1,
   demoPlaybackTimer: null,
   demoPlaying: false,
   demoElapsedSec: 0,
@@ -120,6 +126,9 @@ const state = {
   selectedFolderTracks: new Set(),
   selectedDupPaths: new Set(),
   cfSelectedTracks: new Set(),
+  editingRelPath: "",
+  editingTags: null,
+  activeInspectHistoryEntry: null,
   settings: {
     default_format: "flac",
     bitrate: "auto",
@@ -230,6 +239,8 @@ const els = {
 
   queueSection: document.getElementById("queue-section"),
   queueList: document.getElementById("queue-list"),
+  pauseAllBtn: document.getElementById("pause-all-btn"),
+  resumeAllBtn: document.getElementById("resume-all-btn"),
   clearQueueBtn: document.getElementById("clear-queue-btn"),
 
   historyLibraryPath: document.getElementById("history-library-path"),
@@ -258,9 +269,14 @@ const els = {
   mpTitle: document.getElementById("mp-title"),
   mpArtist: document.getElementById("mp-artist"),
   mpFormat: document.getElementById("mp-format"),
+  mpQueuePos: document.getElementById("mp-queue-pos"),
+  mpShuffleBtn: document.getElementById("mp-shuffle-btn"),
   mpPrevBtn: document.getElementById("mp-prev-btn"),
   mpPlayBtn: document.getElementById("mp-play-btn"),
   mpNextBtn: document.getElementById("mp-next-btn"),
+  mpRepeatBtn: document.getElementById("mp-repeat-btn"),
+  mpRepeatLabel: document.getElementById("mp-repeat-label"),
+  mpSpeedBtn: document.getElementById("mp-speed-btn"),
   mpTime: document.getElementById("mp-time"),
   mpDuration: document.getElementById("mp-duration"),
   mpSeek: document.getElementById("mp-seek"),
@@ -323,6 +339,7 @@ const els = {
   tagsMetaGrid: document.getElementById("tags-meta-grid"),
   tagsLyricsWrap: document.getElementById("tags-lyrics-wrap"),
   tagsLyricsPre: document.getElementById("tags-lyrics-pre"),
+  tagsEditBtn: document.getElementById("tags-edit-btn"),
 
   shortcutsDialog: document.getElementById("shortcuts-dialog"),
 
@@ -519,6 +536,14 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === " " && !els.miniPlayer.hidden) {
     e.preventDefault();
     toggleMiniPlayerPlay();
+  } else if (!els.miniPlayer.hidden) {
+    const k = e.key.toLowerCase();
+    if (k === "n") stepMiniPlayer(1);
+    else if (k === "p") stepMiniPlayer(-1);
+    else if (k === "m") els.mpMuteBtn.click();
+    else if (k === "l") els.mpLyricsBtn.click();
+    else if (k === "s") toggleMiniPlayerShuffle();
+    else if (k === "r") cycleMiniPlayerRepeat();
   }
 });
 
@@ -1148,12 +1173,30 @@ els.toggleLyricsBtn.addEventListener("click", async () => {
 /* -------------------------------------------------------------------------- */
 /* Download Queue, Library Stats, Filtering & Embedded Tag Inspector          */
 /* -------------------------------------------------------------------------- */
+function formatEta(seconds) {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) return "";
+  const s = Math.max(1, Math.round(seconds));
+  if (s < 60) return `~${s}s left`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem ? `~${m}m ${rem}s left` : `~${m}m left`;
+}
+
+function updateQueueToolbar() {
+  const jobs = [...state.jobs.values()];
+  const hasActive = jobs.some((j) => ["queued", "fetching", "converting", "tagging"].includes(j.status));
+  const hasPaused = jobs.some((j) => j.status === "paused");
+  if (els.pauseAllBtn) els.pauseAllBtn.hidden = !hasActive;
+  if (els.resumeAllBtn) els.resumeAllBtn.hidden = !hasPaused;
+}
+
 function updateQueueBadge() {
   const activeCount = [...state.jobs.values()].filter((j) =>
     ["queued", "fetching", "converting", "tagging"].includes(j.status)
   ).length;
   els.queueCount.textContent = String(activeCount);
   els.queueCount.hidden = activeCount === 0;
+  updateQueueToolbar();
 }
 
 function updateHistoryBadge() {
@@ -1370,6 +1413,7 @@ function renderTagDialogData(tags) {
 }
 
 async function openTagsInspector(entry) {
+  state.activeInspectHistoryEntry = entry;
   els.tagsCover.src = entry.cover_url || "/assets/demo-cover.jpg";
   els.tagsTitle.textContent = entry.title || "Track";
   els.tagsArtist.textContent = entry.artists?.join(", ") || "Unknown Artist";
@@ -1377,6 +1421,10 @@ async function openTagsInspector(entry) {
   els.tagsSpecs.innerHTML = "";
   els.tagsMetaGrid.innerHTML = "";
   els.tagsLyricsWrap.hidden = true;
+  if (els.tagsEditBtn) {
+    els.tagsEditBtn.hidden = true;
+    els.tagsEditBtn.dataset.relPath = "";
+  }
   if (!els.tagsDialog.open) els.tagsDialog.showModal();
 
   if (entry.demo) {
@@ -1409,6 +1457,16 @@ async function openTagsInspector(entry) {
     if (!res.ok) throw new Error(data.detail || "Could not inspect embedded tags.");
     els.tagsStatus.textContent = data.file_path || "Mutagen tags verified";
     renderTagDialogData(data);
+
+    const rootDir = (state.folderLib?.base_dir || state.settings.download_dir || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const filePath = (data.file_path || "").replace(/\\/g, "/");
+    if (els.tagsEditBtn && rootDir && filePath.toLowerCase().startsWith(`${rootDir.toLowerCase()}/`)) {
+      const rel = filePath.slice(rootDir.length + 1);
+      if (rel) {
+        els.tagsEditBtn.dataset.relPath = rel;
+        els.tagsEditBtn.hidden = false;
+      }
+    }
   } catch (err) {
     els.tagsStatus.textContent = err.message || "Tags unavailable for this file.";
   }
@@ -1504,22 +1562,107 @@ async function fetchLyricsForMiniPlayer(entry) {
   }
 }
 
+const SPEED_STEPS = [1, 1.25, 1.5, 0.75];
+
+function updateMiniPlayerQueueBadge() {
+  if (!els.mpQueuePos) return;
+  const total = state.playerQueue.length;
+  if (total > 0 && state.playerIndex >= 0) {
+    els.mpQueuePos.textContent = `${state.playerIndex + 1} / ${total}`;
+    els.mpQueuePos.hidden = false;
+  } else {
+    els.mpQueuePos.hidden = true;
+  }
+}
+
+function toggleMiniPlayerShuffle() {
+  state.playerShuffle = !state.playerShuffle;
+  if (els.mpShuffleBtn) {
+    els.mpShuffleBtn.setAttribute("aria-pressed", String(state.playerShuffle));
+  }
+  showToast(state.playerShuffle ? "Shuffle on" : "Shuffle off");
+}
+
+function cycleMiniPlayerRepeat() {
+  const order = ["off", "all", "one"];
+  const next = order[(order.indexOf(state.playerRepeat) + 1) % order.length];
+  state.playerRepeat = next;
+  const labels = { off: "Off", all: "All", one: "One" };
+  if (els.mpRepeatLabel) els.mpRepeatLabel.textContent = labels[next];
+  if (els.mpRepeatBtn) {
+    els.mpRepeatBtn.setAttribute("aria-pressed", String(next !== "off"));
+    els.mpRepeatBtn.setAttribute("aria-label", `Repeat: ${labels[next]}`);
+  }
+  showToast(`Repeat: ${labels[next]}`);
+}
+
+function cycleMiniPlayerSpeed() {
+  const idx = SPEED_STEPS.indexOf(state.playerSpeed);
+  const next = SPEED_STEPS[(idx + 1) % SPEED_STEPS.length];
+  state.playerSpeed = next;
+  els.mpAudio.playbackRate = next;
+  if (els.mpSpeedBtn) {
+    els.mpSpeedBtn.textContent = `${next}×`;
+    els.mpSpeedBtn.setAttribute("aria-label", `Playback speed ${next}x`);
+  }
+  showToast(`Playback speed: ${next}×`);
+}
+
 function getActivePlayerEntry() {
-  return state.history.find((h) => h.id === state.currentPlayerEntryId) || null;
+  return state.activePlayerEntry || state.history.find((h) => h.id === state.currentPlayerEntryId) || null;
 }
 
-function stepMiniPlayer(delta) {
-  if (!state.history.length) return;
-  const idx = state.history.findIndex((h) => h.id === state.currentPlayerEntryId);
-  const nextIdx = idx === -1 ? 0 : (idx + delta + state.history.length) % state.history.length;
-  openMiniPlayer(state.history[nextIdx]);
+function stepMiniPlayer(delta, fromEnded = false) {
+  const queue = state.playerQueue.length ? state.playerQueue : state.history;
+  if (!queue.length) return;
+  if (fromEnded && state.playerRepeat === "one" && state.playerIndex >= 0 && queue[state.playerIndex]) {
+    openMiniPlayer(queue[state.playerIndex], queue);
+    return;
+  }
+  let idx = state.playerIndex;
+  if (idx < 0 || idx >= queue.length) {
+    idx = queue.findIndex((h) => h.id === state.currentPlayerEntryId);
+  }
+  let nextIdx;
+  if (state.playerShuffle && queue.length > 1) {
+    do {
+      nextIdx = Math.floor(Math.random() * queue.length);
+    } while (nextIdx === idx);
+  } else if (idx === -1) {
+    nextIdx = 0;
+  } else {
+    const candidate = idx + delta;
+    if (fromEnded && state.playerRepeat === "off" && candidate >= queue.length) {
+      els.mpPlayBtn.textContent = "Play";
+      els.miniPlayer.classList.remove("is-playing");
+      return;
+    }
+    nextIdx = (candidate + queue.length) % queue.length;
+  }
+  openMiniPlayer(queue[nextIdx], queue);
 }
 
-function openMiniPlayer(entry) {
+function openMiniPlayer(entry, queue = null) {
   stopDemoPlayback();
   els.mpAudio.pause();
+  state.activePlayerEntry = entry;
   state.currentPlayerEntryId = entry.id;
+  if (Array.isArray(queue) && queue.length) {
+    state.playerQueue = queue;
+  } else if (state.history.some((h) => h.id === entry.id)) {
+    state.playerQueue = state.history;
+  } else {
+    state.playerQueue = [entry];
+  }
+  state.playerIndex = state.playerQueue.findIndex((h) => h.id === entry.id);
+  if (state.playerIndex < 0) state.playerIndex = 0;
+  updateMiniPlayerQueueBadge();
+
   els.miniPlayer.hidden = false;
+  els.mpCover.onerror = () => {
+    els.mpCover.onerror = null;
+    els.mpCover.src = "/assets/demo-cover.jpg";
+  };
   els.mpCover.src = entry.cover_url || "/assets/demo-cover.jpg";
   els.mpTitle.textContent = entry.title;
   els.mpArtist.textContent = entry.artists?.join(", ") || "Unknown Artist";
@@ -1542,6 +1685,7 @@ function openMiniPlayer(entry) {
   els.mpDuration.textContent = "0:00";
   els.mpAudio.src = entry.audio_url || `/api/history/${encodeURIComponent(entry.id)}/audio`;
   els.mpAudio.volume = Number(els.mpVolume.value) / 100;
+  els.mpAudio.playbackRate = state.playerSpeed;
   els.mpAudio.play().catch(() => {});
   els.mpPlayBtn.textContent = "Pause";
   els.miniPlayer.classList.add("is-playing");
@@ -1562,6 +1706,7 @@ function toggleMiniPlayerPlay() {
   }
   if (!els.mpAudio.src) return;
   if (els.mpAudio.paused) {
+    els.mpAudio.playbackRate = state.playerSpeed;
     els.mpAudio.play().catch(() => {});
     els.mpPlayBtn.textContent = "Pause";
     els.miniPlayer.classList.add("is-playing");
@@ -1572,6 +1717,9 @@ function toggleMiniPlayerPlay() {
   }
 }
 
+if (els.mpShuffleBtn) els.mpShuffleBtn.addEventListener("click", toggleMiniPlayerShuffle);
+if (els.mpRepeatBtn) els.mpRepeatBtn.addEventListener("click", cycleMiniPlayerRepeat);
+if (els.mpSpeedBtn) els.mpSpeedBtn.addEventListener("click", cycleMiniPlayerSpeed);
 els.mpPlayBtn.addEventListener("click", toggleMiniPlayerPlay);
 els.mpPrevBtn.addEventListener("click", () => stepMiniPlayer(-1));
 els.mpNextBtn.addEventListener("click", () => stepMiniPlayer(1));
@@ -1586,11 +1734,7 @@ els.mpAudio.addEventListener("timeupdate", () => {
 });
 
 els.mpAudio.addEventListener("ended", () => {
-  if (state.history.length > 1) stepMiniPlayer(1);
-  else {
-    els.mpPlayBtn.textContent = "Play";
-    els.miniPlayer.classList.remove("is-playing");
-  }
+  stepMiniPlayer(1, true);
 });
 
 els.mpSeek.addEventListener("input", () => {
@@ -1702,7 +1846,8 @@ function renderQueueItem(job) {
     const failedNote = job.failed_tracks > 0 ? ` · ${job.failed_tracks} failed` : "";
     meta.textContent = `${job.output_filename || "Completed"}${size}${failedNote}`;
   } else {
-    meta.textContent = `${job.completed_tracks}/${job.total_tracks} tracks · ${els.formatSelect.value.toUpperCase()}`;
+    const etaTxt = formatEta(job.eta_seconds);
+    meta.textContent = `${job.completed_tracks}/${job.total_tracks} tracks · ${els.formatSelect.value.toUpperCase()}${etaTxt ? ` · ${etaTxt}` : ""}`;
   }
   bottom.append(meta);
 
@@ -1747,6 +1892,14 @@ function renderQueueItem(job) {
   }
 
   if (job.status === "completed") {
+    if (job.failed_tracks > 0 && !job.demo) {
+      const retryFailedBtn = document.createElement("button");
+      retryFailedBtn.type = "button";
+      retryFailedBtn.className = "btn btn-secondary btn-sm";
+      retryFailedBtn.textContent = `Retry Failed (${job.failed_tracks})`;
+      retryFailedBtn.addEventListener("click", () => retryJob(job, true));
+      actions.append(retryFailedBtn);
+    }
     const histEntry = state.history.find((h) => h.id === job.job_id);
     if (histEntry) {
       const prevBtn = document.createElement("button");
@@ -1867,19 +2020,20 @@ async function cancelJob(job) {
   }
 }
 
-async function retryJob(job) {
+async function retryJob(job, failedOnly = false) {
   if (job.demo) {
     if (job.demoTracks?.length) runDemoDownload(job.demoTracks);
     return;
   }
   try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(job.job_id)}/retry`, { method: "POST" });
+    const query = failedOnly ? "?failed_only=true" : "";
+    const res = await fetch(`/api/jobs/${encodeURIComponent(job.job_id)}/retry${query}`, { method: "POST" });
     if (res.ok) {
       const next = await res.json();
       state.jobs.set(next.job_id, next);
       renderQueueItem(next);
       streamJob(next.job_id);
-      showToast("Download retried");
+      showToast(failedOnly ? "Retrying failed tracks…" : "Download retried");
     }
   } catch {
     showToast("Could not retry job.");
@@ -2370,6 +2524,24 @@ els.downloadBtn.addEventListener("click", async () => {
   }
 });
 
+if (els.pauseAllBtn) {
+  els.pauseAllBtn.addEventListener("click", async () => {
+    const active = [...state.jobs.values()].filter((j) =>
+      ["queued", "fetching", "converting", "tagging"].includes(j.status)
+    );
+    await Promise.all(active.map((j) => pauseJob(j)));
+    updateQueueToolbar();
+  });
+}
+
+if (els.resumeAllBtn) {
+  els.resumeAllBtn.addEventListener("click", async () => {
+    const paused = [...state.jobs.values()].filter((j) => j.status === "paused");
+    await Promise.all(paused.map((j) => resumeJob(j)));
+    updateQueueToolbar();
+  });
+}
+
 els.clearQueueBtn.addEventListener("click", () => {
   for (const [id, job] of state.jobs.entries()) {
     if (["completed", "cancelled", "error"].includes(job.status)) {
@@ -2497,6 +2669,10 @@ const folderEls = {
   foldersList: document.getElementById("folders-list"),
   activeTitle: document.getElementById("folders-active-title"),
   activeMeta: document.getElementById("folders-active-meta"),
+  playAllBtn: document.getElementById("folders-play-all-btn"),
+  exportM3uBtn: document.getElementById("folders-export-m3u-btn"),
+  renameBtn: document.getElementById("folders-rename-btn"),
+  deleteFolderBtn: document.getElementById("folders-delete-folder-btn"),
   syncActiveBtn: document.getElementById("folders-sync-active-btn"),
   search: document.getElementById("folders-search"),
   genreFilter: document.getElementById("folders-genre-filter"),
@@ -2507,8 +2683,38 @@ const folderEls = {
   targetSelect: document.getElementById("folders-target-select"),
   moveBtn: document.getElementById("folders-move-btn"),
   copyBtn: document.getElementById("folders-copy-btn"),
+  convertBtn: document.getElementById("folders-convert-btn"),
+  bulkDeleteBtn: document.getElementById("folders-bulk-delete-btn"),
   tracksList: document.getElementById("folders-tracks-list"),
   empty: document.getElementById("folders-empty"),
+
+  fteDialog: document.getElementById("file-tag-editor-dialog"),
+  fteCover: document.getElementById("fte-cover"),
+  fteFilename: document.getElementById("fte-filename"),
+  ftePathStatus: document.getElementById("fte-path-status"),
+  fteSpecs: document.getElementById("fte-specs"),
+  fteTitle: document.getElementById("fte-input-title"),
+  fteArtists: document.getElementById("fte-input-artists"),
+  fteAlbum: document.getElementById("fte-input-album"),
+  fteAlbumArtist: document.getElementById("fte-input-album-artist"),
+  fteYear: document.getElementById("fte-input-year"),
+  fteTrack: document.getElementById("fte-input-track"),
+  fteGenre: document.getElementById("fte-input-genre"),
+  fteLabel: document.getElementById("fte-input-label"),
+  fteIsrc: document.getElementById("fte-input-isrc"),
+  fteCoverUrl: document.getElementById("fte-input-cover-url"),
+  fteEnrichBtn: document.getElementById("fte-enrich-btn"),
+
+  convDialog: document.getElementById("convert-dialog"),
+  convCountNote: document.getElementById("convert-count-note"),
+  convFormat: document.getElementById("conv-format"),
+  convBitrate: document.getElementById("conv-bitrate"),
+  convOutputFolder: document.getElementById("conv-output-folder"),
+  convNormalize: document.getElementById("conv-normalize"),
+
+  renameDialog: document.getElementById("rename-folder-dialog"),
+  renameCurrent: document.getElementById("rename-folder-current"),
+  renameInput: document.getElementById("rename-folder-input"),
 
   cfDialog: document.getElementById("create-folder-dialog"),
   cfForm: document.getElementById("create-folder-form"),
@@ -2622,6 +2828,9 @@ async function loadFoldersLibrary() {
     }));
     populateSelectOptions(folderEls.targetSelect, folderOpts, "Library Root");
     populateSelectOptions(folderEls.cfParent, folderOpts, "Library Root");
+    if (folderEls.convOutputFolder) {
+      populateSelectOptions(folderEls.convOutputFolder, folderOpts, "Same folder as original");
+    }
 
     const validRel = new Set((state.folderLib.tracks || []).map((t) => t.rel_path));
     state.selectedFolderTracks = new Set([...state.selectedFolderTracks].filter((p) => validRel.has(p)));
@@ -2743,11 +2952,23 @@ function updateFoldersBulkBar(visibleTracks) {
     visibleTracks.length > 0 && visibleTracks.every((t) => state.selectedFolderTracks.has(t.rel_path));
 }
 
+function folderTrackToPlayerEntry(track) {
+  return {
+    id: `folder-${track.rel_path}`,
+    title: track.title || track.filename,
+    artists: track.artists?.length ? track.artists : ["Unknown Artist"],
+    format: track.format || "flac",
+    audio_url: `/api/folders/audio?path=${encodeURIComponent(track.rel_path)}`,
+    cover_url: `/api/folders/cover?path=${encodeURIComponent(track.rel_path)}`,
+  };
+}
+
 function renderFolderTracks() {
   if (!state.folderLib) return;
   const activeFolderObj = (state.folderLib.folders || []).find(
     (f) => f.relative_path === state.activeFolderFilter
   );
+  const isRealSubfolder = state.activeFolderFilter !== "__all__" && state.activeFolderFilter !== "";
   if (state.activeFolderFilter === "__all__") {
     folderEls.activeTitle.textContent = "All Music";
   } else if (state.activeFolderFilter === "") {
@@ -2762,12 +2983,20 @@ function renderFolderTracks() {
   }`;
   folderEls.syncActiveBtn.hidden = !activeFolderObj?.rule;
   folderEls.syncActiveBtn.dataset.ruleId = activeFolderObj?.rule?.id || "";
+  if (folderEls.renameBtn) folderEls.renameBtn.hidden = !isRealSubfolder;
+  if (folderEls.deleteFolderBtn) {
+    folderEls.deleteFolderBtn.hidden = !(isRealSubfolder && activeFolderObj && activeFolderObj.track_count === 0);
+  }
+  if (folderEls.playAllBtn) folderEls.playAllBtn.disabled = tracks.length === 0;
+  if (folderEls.exportM3uBtn) folderEls.exportM3uBtn.disabled = tracks.length === 0;
 
   updateFoldersBulkBar(tracks);
   folderEls.tracksList.innerHTML = "";
   folderEls.empty.hidden = tracks.length > 0;
 
-  tracks.forEach((track) => {
+  const folderQueue = tracks.map(folderTrackToPlayerEntry);
+
+  tracks.forEach((track, idx) => {
     const li = document.createElement("li");
     const isSel = state.selectedFolderTracks.has(track.rel_path);
     li.className = `folder-track-row${isSel ? " is-selected" : ""}`;
@@ -2815,14 +3044,15 @@ function renderFolderTracks() {
     playBtn.className = "btn btn-secondary btn-sm";
     playBtn.textContent = "Play";
     playBtn.addEventListener("click", () => {
-      openMiniPlayer({
-        id: `folder-${track.rel_path}`,
-        title: track.title || track.filename,
-        artists: track.artists?.length ? track.artists : ["Unknown Artist"],
-        format: track.format || "flac",
-        audio_url: `/api/folders/audio?path=${encodeURIComponent(track.rel_path)}`,
-      });
+      openMiniPlayer(folderQueue[idx], folderQueue);
     });
+
+    const tagsBtn = document.createElement("button");
+    tagsBtn.type = "button";
+    tagsBtn.className = "btn btn-ghost btn-sm";
+    tagsBtn.textContent = "Tags";
+    tagsBtn.title = "Edit embedded tags";
+    tagsBtn.addEventListener("click", () => openFileTagEditor(track.rel_path));
 
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
@@ -2835,7 +3065,7 @@ function renderFolderTracks() {
       folderEls.targetSelect.focus();
     });
 
-    actions.append(playBtn, copyBtn);
+    actions.append(playBtn, tagsBtn, copyBtn);
     li.append(cb, info, actions);
     folderEls.tracksList.append(li);
   });
@@ -3269,6 +3499,366 @@ if (folderEls.dupDeleteBtn) {
     }
   });
 }
+
+// ---------------------------------------------------------------------------
+// v0.4.0 — In-Place Tag Editor, Format Converter, Rename/Delete/M3U8 & Toolbar
+// ---------------------------------------------------------------------------
+async function openFileTagEditor(relPath) {
+  if (!folderEls.fteDialog || !relPath) return;
+  state.editingRelPath = relPath;
+  state.editingTags = null;
+  folderEls.fteFilename.textContent = relPath.split("/").pop() || relPath;
+  folderEls.ftePathStatus.textContent = "Reading embedded Mutagen tags…";
+  folderEls.fteSpecs.innerHTML = "";
+  folderEls.fteCover.onerror = () => {
+    folderEls.fteCover.onerror = null;
+    folderEls.fteCover.src = "/assets/demo-cover.jpg";
+  };
+  folderEls.fteCover.src = `/api/folders/cover?path=${encodeURIComponent(relPath)}&t=${Date.now()}`;
+  folderEls.fteCoverUrl.value = "";
+  folderEls.fteDialog.returnValue = "";
+  if (!folderEls.fteDialog.open) folderEls.fteDialog.showModal();
+
+  try {
+    const res = await fetch(`/api/folders/tags?path=${encodeURIComponent(relPath)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    state.editingTags = data;
+    folderEls.ftePathStatus.textContent = relPath;
+    folderEls.fteTitle.value = data.title || "";
+    folderEls.fteArtists.value = (data.artists || []).join(", ");
+    folderEls.fteAlbum.value = data.album || "";
+    folderEls.fteAlbumArtist.value = data.album_artist || "";
+    folderEls.fteYear.value = data.year ? String(data.year) : "";
+    folderEls.fteTrack.value = data.track_number ? String(data.track_number) : "";
+    folderEls.fteGenre.value = data.genre || "";
+    folderEls.fteLabel.value = data.label || "";
+    folderEls.fteIsrc.value = data.isrc || "";
+
+    const specs = [];
+    if (data.format) specs.push(data.format.toUpperCase());
+    if (data.sample_rate) specs.push(`${(data.sample_rate / 1000).toFixed(1).replace(/\.0$/, "")} kHz`);
+    if (data.bits_per_sample) specs.push(`${data.bits_per_sample}-bit`);
+    if (data.bitrate_kbps) specs.push(`${data.bitrate_kbps} kbps`);
+    if (data.duration_sec) specs.push(formatDuration(data.duration_sec));
+    if (data.file_size_bytes) specs.push(formatBytes(data.file_size_bytes));
+    specs.forEach((s) => {
+      const chip = document.createElement("span");
+      chip.className = "badge-mono";
+      chip.textContent = s;
+      folderEls.fteSpecs.append(chip);
+    });
+  } catch (err) {
+    folderEls.ftePathStatus.textContent = `Could not read tags: ${err.message}`;
+  }
+}
+
+if (els.tagsEditBtn) {
+  els.tagsEditBtn.addEventListener("click", () => {
+    const relPath = els.tagsEditBtn.dataset.relPath || "";
+    if (!relPath) return;
+    if (els.tagsDialog.open) els.tagsDialog.close();
+    openFileTagEditor(relPath);
+  });
+}
+
+if (folderEls.fteEnrichBtn) {
+  folderEls.fteEnrichBtn.addEventListener("click", async () => {
+    const title = folderEls.fteTitle.value.trim();
+    if (!title) {
+      showToast("Enter a track title before enriching.");
+      return;
+    }
+    const orig = folderEls.fteEnrichBtn.textContent;
+    folderEls.fteEnrichBtn.disabled = true;
+    folderEls.fteEnrichBtn.textContent = "Matching…";
+    try {
+      const yr = parseInt(folderEls.fteYear.value, 10);
+      const trk = parseInt(folderEls.fteTrack.value, 10);
+      const payload = {
+        id: state.editingRelPath || "file",
+        title,
+        artists: splitCsvTerms(folderEls.fteArtists.value),
+        album: folderEls.fteAlbum.value.trim(),
+        album_artist: folderEls.fteAlbumArtist.value.trim(),
+        year: Number.isFinite(yr) ? yr : null,
+        track_number: Number.isFinite(trk) ? trk : null,
+        genre: folderEls.fteGenre.value.trim(),
+        label: folderEls.fteLabel.value.trim(),
+        isrc: folderEls.fteIsrc.value.trim() || null,
+      };
+      const res = await fetch("/api/metadata/enrich", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (!data.matched) {
+        showToast("No MusicBrainz match found for this track.");
+        return;
+      }
+      const t = data.track || {};
+      if (t.title) folderEls.fteTitle.value = t.title;
+      if (t.artists?.length) folderEls.fteArtists.value = t.artists.join(", ");
+      if (t.album) folderEls.fteAlbum.value = t.album;
+      if (t.album_artist) folderEls.fteAlbumArtist.value = t.album_artist;
+      if (t.year) folderEls.fteYear.value = String(t.year);
+      if (t.track_number) folderEls.fteTrack.value = String(t.track_number);
+      if (t.genre) folderEls.fteGenre.value = t.genre;
+      if (t.label) folderEls.fteLabel.value = t.label;
+      if (t.isrc) folderEls.fteIsrc.value = t.isrc;
+      state.editingTags = { ...(state.editingTags || {}), ...t };
+      showToast(`Matched via MusicBrainz (${Math.round(data.score || 0)}%)`);
+    } catch (err) {
+      showToast(`Enrichment failed: ${err.message}`);
+    } finally {
+      folderEls.fteEnrichBtn.disabled = false;
+      folderEls.fteEnrichBtn.textContent = orig;
+    }
+  });
+}
+
+if (folderEls.fteDialog) {
+  folderEls.fteDialog.addEventListener("close", async () => {
+    const val = folderEls.fteDialog.returnValue;
+    folderEls.fteDialog.returnValue = "";
+    if (val !== "save" || !state.editingRelPath) return;
+    const yr = parseInt(folderEls.fteYear.value, 10);
+    const trk = parseInt(folderEls.fteTrack.value, 10);
+    const payload = {
+      rel_path: state.editingRelPath,
+      title: folderEls.fteTitle.value.trim(),
+      artists: splitCsvTerms(folderEls.fteArtists.value),
+      album: folderEls.fteAlbum.value.trim(),
+      album_artist: folderEls.fteAlbumArtist.value.trim(),
+      year: Number.isFinite(yr) ? yr : null,
+      track_number: Number.isFinite(trk) ? trk : null,
+      total_tracks: state.editingTags?.total_tracks || null,
+      genre: folderEls.fteGenre.value.trim(),
+      label: folderEls.fteLabel.value.trim(),
+      isrc: folderEls.fteIsrc.value.trim() || null,
+      cover_url: folderEls.fteCoverUrl.value.trim() || null,
+      musicbrainz_recording_id: state.editingTags?.musicbrainz_recording_id || null,
+      musicbrainz_album_id: state.editingTags?.musicbrainz_album_id || null,
+      musicbrainz_artist_id: state.editingTags?.musicbrainz_artist_id || null,
+      musicbrainz_release_group_id: state.editingTags?.musicbrainz_release_group_id || null,
+    };
+    try {
+      const res = await fetch("/api/folders/tags", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      showToast("Saved embedded tags to file");
+      await loadFoldersLibrary();
+      await fetchHistory();
+    } catch (err) {
+      showToast(`Could not save tags: ${err.message}`);
+    }
+  });
+}
+
+if (folderEls.playAllBtn) {
+  folderEls.playAllBtn.addEventListener("click", () => {
+    const visible = getFilteredFolderTracks();
+    if (!visible.length) return;
+    const queue = visible.map(folderTrackToPlayerEntry);
+    openMiniPlayer(queue[0], queue);
+    showToast(`Playing ${queue.length} track${queue.length === 1 ? "" : "s"}`);
+  });
+}
+
+if (folderEls.exportM3uBtn) {
+  folderEls.exportM3uBtn.addEventListener("click", () => {
+    const url = `/api/folders/playlist.m3u8?folder=${encodeURIComponent(state.activeFolderFilter)}`;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    showToast("Exporting .m3u8 playlist…");
+  });
+}
+
+if (folderEls.renameBtn && folderEls.renameDialog) {
+  folderEls.renameBtn.addEventListener("click", () => {
+    const cur = state.activeFolderFilter;
+    if (cur === "__all__" || cur === "") return;
+    folderEls.renameCurrent.textContent = `Current folder: ${cur}`;
+    folderEls.renameInput.value = cur.split("/").pop() || cur;
+    folderEls.renameDialog.returnValue = "";
+    folderEls.renameDialog.showModal();
+  });
+
+  folderEls.renameDialog.addEventListener("close", async () => {
+    const val = folderEls.renameDialog.returnValue;
+    folderEls.renameDialog.returnValue = "";
+    if (val !== "rename") return;
+    const oldFolder = state.activeFolderFilter;
+    const newName = folderEls.renameInput.value.trim();
+    if (!oldFolder || oldFolder === "__all__" || !newName) return;
+    try {
+      const res = await fetch("/api/folders/rename", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folder: oldFolder, new_name: newName }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      state.activeFolderFilter = data.folder;
+      showToast(`Renamed folder to ${data.folder}`);
+      await loadFoldersLibrary();
+      await fetchHistory();
+    } catch (err) {
+      showToast(`Could not rename folder: ${err.message}`);
+    }
+  });
+}
+
+if (folderEls.deleteFolderBtn) {
+  folderEls.deleteFolderBtn.addEventListener("click", async () => {
+    const cur = state.activeFolderFilter;
+    if (cur === "__all__" || cur === "") return;
+    try {
+      const res = await fetch("/api/folders/delete-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folder: cur }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      state.activeFolderFilter = "__all__";
+      showToast(`Deleted empty folder ${cur}`);
+      await loadFoldersLibrary();
+    } catch (err) {
+      showToast(`Could not delete folder: ${err.message}`);
+    }
+  });
+}
+
+if (folderEls.convertBtn && folderEls.convDialog) {
+  folderEls.convertBtn.addEventListener("click", () => {
+    const count = state.selectedFolderTracks.size;
+    if (!count) return;
+    folderEls.convCountNote.textContent = `Converting ${count} selected track${count === 1 ? "" : "s"} with bundled FFmpeg while preserving tags, cover art, and lyrics.`;
+    folderEls.convDialog.returnValue = "";
+    folderEls.convDialog.showModal();
+  });
+
+  folderEls.convDialog.addEventListener("close", async () => {
+    const val = folderEls.convDialog.returnValue;
+    folderEls.convDialog.returnValue = "";
+    if (val !== "convert") return;
+    const sourcePaths = [...state.selectedFolderTracks];
+    if (!sourcePaths.length) return;
+    const keepChoice = document.querySelector('input[name="conv_keep"]:checked')?.value || "keep";
+    const targetFormat = folderEls.convFormat.value || "mp3";
+    showToast(`Converting ${sourcePaths.length} track${sourcePaths.length === 1 ? "" : "s"} to ${targetFormat.toUpperCase()}…`);
+    try {
+      const res = await fetch("/api/folders/convert", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_paths: sourcePaths,
+          target_format: targetFormat,
+          bitrate: folderEls.convBitrate.value || "auto",
+          normalize_audio: Boolean(folderEls.convNormalize.checked),
+          keep_originals: keepChoice !== "replace",
+          output_folder: folderEls.convOutputFolder.value || "",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      const parts = [`Converted ${data.converted}`];
+      if (data.skipped) parts.push(`${data.skipped} skipped`);
+      if (data.failed) parts.push(`${data.failed} failed`);
+      showToast(parts.join(" · "));
+      state.selectedFolderTracks.clear();
+      await loadFoldersLibrary();
+      await fetchHistory();
+    } catch (err) {
+      showToast(`Conversion failed: ${err.message}`);
+    }
+  });
+}
+
+if (folderEls.bulkDeleteBtn) {
+  folderEls.bulkDeleteBtn.addEventListener("click", async () => {
+    const paths = [...state.selectedFolderTracks];
+    if (!paths.length) return;
+    if (!window.confirm(`Permanently delete ${paths.length} selected file${paths.length === 1 ? "" : "s"} from disk?`)) {
+      return;
+    }
+    try {
+      const res = await fetch("/api/folders/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source_paths: paths }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      showToast(`Deleted ${data.processed} file${data.processed === 1 ? "" : "s"}`);
+      state.selectedFolderTracks.clear();
+      await loadFoldersLibrary();
+      await fetchHistory();
+    } catch (err) {
+      showToast(`Could not delete files: ${err.message}`);
+    }
+  });
+}
+
+// Roving-tabindex fallback for [role="toolbar"] when native focusgroup is unsupported
+if (!("focusGroup" in HTMLElement.prototype)) {
+  document.querySelectorAll('[role="toolbar"]').forEach((bar) => {
+    const getItems = () =>
+      [...bar.querySelectorAll("button")].filter((b) => !b.hidden && !b.disabled);
+    const syncTabs = (activeEl = null) => {
+      const items = getItems();
+      if (!items.length) return;
+      const target = activeEl && items.includes(activeEl) ? activeEl : items[0];
+      items.forEach((b) => {
+        b.tabIndex = b === target ? 0 : -1;
+      });
+    };
+    syncTabs();
+    bar.addEventListener("focusin", ({ target }) => {
+      const items = getItems();
+      if (items.includes(target)) syncTabs(target);
+    });
+    bar.addEventListener("keydown", (e) => {
+      const items = getItems();
+      if (!items.length) return;
+      const idx = items.indexOf(document.activeElement);
+      if (idx === -1) return;
+      const rtl = getComputedStyle(bar).direction === "rtl";
+      const nextStep = e.key === "ArrowRight" ? (rtl ? -1 : 1) : e.key === "ArrowLeft" ? (rtl ? 1 : -1) : 0;
+      let nextIdx = -1;
+      if (nextStep) nextIdx = (idx + nextStep + items.length) % items.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = items.length - 1;
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        syncTabs(items[nextIdx]);
+        items[nextIdx].focus();
+      }
+    });
+  });
+}
+
+// Reset stale returnValue on close for all dialogs
+document.querySelectorAll("dialog").forEach((dialog) => {
+  dialog.addEventListener("close", () => {
+    if (dialog.returnValue) {
+      queueMicrotask(() => {
+        dialog.returnValue = "";
+      });
+    }
+  });
+});
 
 // Light-dismiss fallback for browsers without <dialog closedby="any">
 if (!("closedBy" in HTMLDialogElement.prototype)) {

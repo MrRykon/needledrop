@@ -162,6 +162,7 @@ class JobStatus(BaseModel):
     file_path: Optional[str] = None
     download_dir: Optional[str] = None
     file_size_bytes: Optional[int] = None
+    eta_seconds: Optional[int] = Field(default=None, ge=0)
     error: Optional[str] = None
 
 
@@ -446,4 +447,61 @@ class CacheMaintenanceResponse(BaseModel):
     freed_bytes: int = 0
     removed_files: int = 0
     locations: list[str] = Field(default_factory=list)
+
+
+class UpdateFileTagsRequest(BaseModel):
+    """Request payload to edit embedded tags directly on a library audio file."""
+
+    rel_path: str = Field(..., min_length=1)
+    title: str = Field(..., min_length=1)
+    artists: list[str] = Field(default_factory=list)
+    album: str = ""
+    album_artist: str = ""
+    year: Optional[int] = Field(default=None, ge=1900, le=2100)
+    track_number: Optional[int] = Field(default=None, ge=1)
+    total_tracks: Optional[int] = Field(default=None, ge=1)
+    genre: str = ""
+    label: str = ""
+    isrc: Optional[str] = None
+    cover_url: Optional[str] = None
+    musicbrainz_recording_id: Optional[str] = None
+    musicbrainz_album_id: Optional[str] = None
+    musicbrainz_artist_id: Optional[str] = None
+    musicbrainz_release_group_id: Optional[str] = None
+
+
+class ConvertTracksRequest(BaseModel):
+    """Request payload to transcode selected library tracks via bundled FFmpeg."""
+
+    source_paths: list[str] = Field(..., min_length=1)
+    target_format: AudioFormat = AudioFormat.mp3
+    bitrate: str = "auto"
+    normalize_audio: bool = False
+    keep_originals: bool = True
+    output_folder: str = ""
+
+
+class ConvertTracksResponse(BaseModel):
+    """Result summary for local batch format conversion."""
+
+    converted: int = 0
+    skipped: int = 0
+    failed: int = 0
+    target_format: AudioFormat
+    output_paths: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
+class RenameFolderRequest(BaseModel):
+    """Request payload to rename a subfolder inside the active library."""
+
+    folder: str = Field(..., min_length=1)
+    new_name: str = Field(..., min_length=1)
+
+
+class DeleteFolderRequest(BaseModel):
+    """Request payload to delete an empty subfolder inside the active library."""
+
+    folder: str = Field(..., min_length=1)
+
 

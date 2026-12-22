@@ -6,19 +6,29 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from needledrop.config.paths import get_app_paths
 from needledrop.downloader import (
+    _fetch_cover_bytes,
+    embed_metadata,
+    is_safe_public_http_url,
+    read_embedded_cover,
+    read_embedded_lyrics,
     read_embedded_tags,
+    resolve_ffmpeg_path,
     sanitize_filename,
     update_history_paths,
 )
 from needledrop.models import (
     AudioFormat,
+    AudioTagsResponse,
+    ConvertTracksRequest,
+    ConvertTracksResponse,
     CreateFolderRequest,
     DuplicateGroup,
     DuplicatesScanResponse,
@@ -31,6 +41,7 @@ from needledrop.models import (
     LibraryTrackItem,
     OrganizeLibraryRequest,
     TrackMetadata,
+    UpdateFileTagsRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -680,3 +691,387 @@ def delete_library_tracks(
         skipped=skipped,
         affected_paths=affected,
     )
+
+
+def update_library_track_tags(
+    base_dir: Path,
+    req: UpdateFileTagsRequest,
+) -> AudioTagsResponse:
+    """Edit embedded Mutagen tags in-place on a library audio file safely inside base_dir."""
+    base_resolved = base_dir.expanduser().resolve(strict=False)
+    norm = _normalize_rel_path(req.rel_path)
+    if not norm:
+        raise ValueError("Please specify a valid audio file path.")
+    target = _safe_resolve_inside(base_resolved, norm)
+    if not target.exists() or not target.is_file():
+        raise FileNotFoundError(f"Audio file not found: {norm}")
+    if target.suffix.lower() not in AUDIO_EXTENSIONS:
+        raise ValueError(f"Unsupported audio format: {target.suffix}")
+
+    existing = read_embedded_tags(target)
+    existing_lyrics = read_embedded_lyrics(target)
+
+    new_cover_bytes: Optional[bytes] = None
+    cover_url = (req.cover_url or "").strip() or None
+    if cover_url:
+        if not is_safe_public_http_url(cover_url):
+            raise ValueError("Cover art URL must be a public http/https URL.")
+        new_cover_bytes = _fetch_cover_bytes(cover_url)
+        if new_cover_bytes is None:
+            raise ValueError("Could not download cover artwork from that URL.")
+
+    artists = [a.strip() for a in req.artists if a.strip()]
+    meta = TrackMetadata(
+        id=norm,
+        title=req.title.strip(),
+        artists=artists,
+        album=req.album.strip(),
+        album_artist=req.album_artist.strip(),
+        year=req.year,
+        track_number=req.track_number,
+        total_tracks=req.total_tracks,
+        disc_number=existing.disc_number,
+        total_discs=existing.total_discs,
+        genre=req.genre.strip(),
+        label=req.label.strip(),
+        isrc=(req.isrc or "").strip() or None,
+        cover_url=cover_url,
+        musicbrainz_recording_id=(
+            (req.musicbrainz_recording_id or "").strip() or existing.musicbrainz_recording_id
+        ),
+        musicbrainz_album_id=(
+            (req.musicbrainz_album_id or "").strip() or existing.musicbrainz_album_id
+        ),
+        musicbrainz_artist_id=(
+            (req.musicbrainz_artist_id or "").strip() or existing.musicbrainz_artist_id
+        ),
+        musicbrainz_release_group_id=(
+            (req.musicbrainz_release_group_id or "").strip()
+            or existing.musicbrainz_release_group_id
+        ),
+    )
+    embed_metadata(
+        target,
+        meta,
+        cover_bytes=new_cover_bytes,
+        lyrics=existing_lyrics,
+        clear_empty=True,
+    )
+    return read_embedded_tags(target)
+
+
+def _codec_args_for_format(target_format: AudioFormat, bitrate: str) -> tuple[str, list[str]]:
+    clean_br = (bitrate or "auto").strip().lower()
+    if target_format == AudioFormat.flac:
+        return ".flac", ["-vn", "-c:a", "flac", "-compression_level", "5"]
+    if target_format == AudioFormat.alac:
+        return ".m4a", ["-vn", "-c:a", "alac"]
+    if target_format == AudioFormat.wav:
+        return ".wav", ["-vn", "-c:a", "pcm_s16le"]
+    if target_format == AudioFormat.mp3:
+        br = "320k" if clean_br == "auto" else clean_br
+        return ".mp3", ["-vn", "-c:a", "libmp3lame", "-b:a", br]
+    if target_format == AudioFormat.opus:
+        br = "192k" if clean_br == "auto" else clean_br
+        return ".opus", ["-vn", "-c:a", "libopus", "-b:a", br]
+    br = "256k" if clean_br == "auto" else clean_br
+    return ".m4a", ["-vn", "-c:a", "aac", "-b:a", br]
+
+
+def convert_library_tracks(
+    base_dir: Path,
+    req: ConvertTracksRequest,
+) -> ConvertTracksResponse:
+    """Transcode selected library tracks to target_format via bundled FFmpeg, preserving tags/art/lyrics."""
+    ffmpeg_path, _ = resolve_ffmpeg_path()
+    if not ffmpeg_path:
+        raise RuntimeError(
+            "FFmpeg was not found (neither system nor bundled). Reinstall NeedleDrop or install FFmpeg."
+        )
+
+    base_resolved = base_dir.expanduser().resolve(strict=False)
+    out_folder_norm = _normalize_rel_path(req.output_folder) if req.output_folder.strip() else ""
+    explicit_dest_dir: Optional[Path] = None
+    if out_folder_norm:
+        explicit_dest_dir = _safe_resolve_inside(base_resolved, out_folder_norm)
+        explicit_dest_dir.mkdir(parents=True, exist_ok=True)
+
+    target_ext, codec_args = _codec_args_for_format(req.target_format, req.bitrate)
+
+    converted = 0
+    skipped = 0
+    failed = 0
+    output_paths: list[str] = []
+    errors: list[str] = []
+    history_map: dict[str, str] = {}
+    seen: set[str] = set()
+
+    for raw_rel in req.source_paths:
+        norm = _normalize_rel_path(raw_rel)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        src = _safe_resolve_inside(base_resolved, norm)
+        if not src.exists() or not src.is_file() or src.suffix.lower() not in AUDIO_EXTENSIONS:
+            skipped += 1
+            continue
+
+        dest_dir = explicit_dest_dir if explicit_dest_dir is not None else src.parent
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        same_ext = src.suffix.lower() == target_ext
+        same_dir = src.parent.resolve(strict=False) == dest_dir.resolve(strict=False)
+        if same_ext and same_dir and not req.normalize_audio:
+            skipped += 1
+            continue
+
+        existing_tags: Optional[AudioTagsResponse] = None
+        existing_cover: Optional[bytes] = None
+        existing_lyrics: Optional[str] = None
+        try:
+            existing_tags = read_embedded_tags(src)
+        except Exception:  # noqa: BLE001
+            pass
+        existing_cover_tuple = read_embedded_cover(src)
+        if existing_cover_tuple is not None:
+            existing_cover = existing_cover_tuple[0]
+        existing_lyrics = read_embedded_lyrics(src)
+
+        tmp_out = dest_dir / f".{src.stem}.conv_{uuid.uuid4().hex[:6]}{target_ext}"
+        cmd = [ffmpeg_path, "-y", "-i", str(src)]
+        if req.normalize_audio:
+            cmd.extend(["-af", "loudnorm=I=-14:TP=-1.5:LRA=11"])
+        cmd.extend(codec_args)
+        cmd.append(str(tmp_out))
+
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, timeout=180)
+            if not tmp_out.exists() or tmp_out.stat().st_size == 0:
+                raise RuntimeError("FFmpeg produced an empty output file.")
+
+            desired_name = f"{src.stem}{target_ext}"
+            if not req.keep_originals and same_ext and same_dir:
+                final_dest = src
+                tmp_out.replace(final_dest)
+            elif not req.keep_originals:
+                candidate = dest_dir / desired_name
+                final_dest = candidate if (not candidate.exists() or candidate == src) else _unique_dest_path(dest_dir, desired_name)
+                tmp_out.replace(final_dest)
+            else:
+                final_dest = _unique_dest_path(dest_dir, desired_name)
+                tmp_out.replace(final_dest)
+
+            # Re-embed tags, cover art, and full lyrics into converted file
+            if existing_tags is not None and final_dest.suffix.lower() in {
+                ".flac",
+                ".mp3",
+                ".m4a",
+                ".mp4",
+                ".opus",
+                ".wav",
+            }:
+                meta = TrackMetadata(
+                    id=final_dest.name,
+                    title=existing_tags.title or src.stem,
+                    artists=existing_tags.artists,
+                    album=existing_tags.album,
+                    album_artist=existing_tags.album_artist,
+                    year=existing_tags.year,
+                    track_number=existing_tags.track_number,
+                    total_tracks=existing_tags.total_tracks,
+                    disc_number=existing_tags.disc_number,
+                    total_discs=existing_tags.total_discs,
+                    genre=existing_tags.genre,
+                    label=existing_tags.label,
+                    isrc=existing_tags.isrc,
+                    musicbrainz_recording_id=existing_tags.musicbrainz_recording_id,
+                    musicbrainz_album_id=existing_tags.musicbrainz_album_id,
+                    musicbrainz_artist_id=existing_tags.musicbrainz_artist_id,
+                    musicbrainz_release_group_id=existing_tags.musicbrainz_release_group_id,
+                )
+                try:
+                    embed_metadata(
+                        final_dest,
+                        meta,
+                        cover_bytes=existing_cover,
+                        lyrics=existing_lyrics,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Could not re-embed tags on %s: %s", final_dest, exc)
+
+            # Copy or move matching .lrc sidecar
+            src_lrc = src.with_suffix(".lrc")
+            dest_lrc = final_dest.with_suffix(".lrc")
+            if src_lrc.exists() and src_lrc.resolve(strict=False) != dest_lrc.resolve(strict=False):
+                try:
+                    if req.keep_originals:
+                        if not dest_lrc.exists():
+                            shutil.copy2(str(src_lrc), str(dest_lrc))
+                    else:
+                        shutil.move(str(src_lrc), str(dest_lrc))
+                except OSError:
+                    pass
+
+            if not req.keep_originals and final_dest.resolve(strict=False) != src.resolve(strict=False):
+                try:
+                    src.unlink()
+                except OSError:
+                    pass
+                history_map[str(src)] = str(final_dest)
+
+            converted += 1
+            output_paths.append(final_dest.relative_to(base_resolved).as_posix())
+        except Exception as exc:  # noqa: BLE001
+            if tmp_out.exists():
+                try:
+                    tmp_out.unlink()
+                except OSError:
+                    pass
+            failed += 1
+            errors.append(f"{src.name}: {exc}")
+
+    if history_map:
+        update_history_paths(history_map)
+
+    return ConvertTracksResponse(
+        converted=converted,
+        skipped=skipped,
+        failed=failed,
+        target_format=req.target_format,
+        output_paths=output_paths,
+        errors=errors,
+    )
+
+
+def rename_library_folder(
+    base_dir: Path,
+    folder: str,
+    new_name: str,
+    *,
+    rules_file: Optional[Path] = None,
+) -> FolderOperationResponse:
+    """Rename a library subfolder and update matching smart folder rules and history paths."""
+    base_resolved = base_dir.expanduser().resolve(strict=False)
+    old_rel = _normalize_rel_path(folder)
+    if not old_rel:
+        raise ValueError("Cannot rename the library root folder.")
+    if (
+        "/" in new_name
+        or "\\" in new_name
+        or "\x00" in new_name
+        or new_name.strip() in {"", ".", ".."}
+    ):
+        raise ValueError("New folder name cannot contain path separators or traversal segments.")
+    safe_new = sanitize_folder_segment(new_name)
+    parent = "/".join(old_rel.split("/")[:-1])
+    new_rel = f"{parent}/{safe_new}" if parent else safe_new
+
+    src_dir = _safe_resolve_inside(base_resolved, old_rel)
+    dest_dir = _safe_resolve_inside(base_resolved, new_rel)
+    if not src_dir.exists() or not src_dir.is_dir():
+        raise FileNotFoundError(f"Folder not found: {old_rel}")
+    if src_dir.resolve(strict=False) == dest_dir.resolve(strict=False):
+        return FolderOperationResponse(folder=new_rel, action="move", processed=0, skipped=0)
+    if dest_dir.exists():
+        raise ValueError(f"A folder named '{new_rel}' already exists.")
+
+    # Snapshot audio files inside src_dir before renaming for history rewriting
+    moved_map: dict[str, str] = {}
+    affected: list[str] = []
+    for item in src_dir.rglob("*"):
+        if item.is_file() and item.suffix.lower() in AUDIO_EXTENSIONS:
+            rel_inside = item.relative_to(src_dir)
+            new_path = dest_dir / rel_inside
+            moved_map[str(item)] = str(new_path)
+            affected.append(new_path.relative_to(base_resolved).as_posix())
+
+    src_dir.rename(dest_dir)
+    if moved_map:
+        update_history_paths(moved_map)
+
+    rules = load_folder_rules(rules_file)
+    rules_changed = False
+    for rule in rules:
+        if rule.relative_path == old_rel:
+            rule.relative_path = new_rel
+            rule.name = safe_new
+            rules_changed = True
+        elif rule.relative_path.startswith(f"{old_rel}/"):
+            suffix = rule.relative_path[len(old_rel) :]
+            rule.relative_path = f"{new_rel}{suffix}"
+            rules_changed = True
+    if rules_changed:
+        save_folder_rules(rules, rules_file)
+
+    return FolderOperationResponse(
+        folder=new_rel,
+        action="move",
+        processed=len(affected),
+        skipped=0,
+        affected_paths=affected,
+    )
+
+
+def delete_empty_folder(
+    base_dir: Path,
+    folder: str,
+    *,
+    rules_file: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Delete an empty subfolder inside base_dir (rejects root or non-empty folders)."""
+    base_resolved = base_dir.expanduser().resolve(strict=False)
+    norm_folder = _normalize_rel_path(folder)
+    if not norm_folder:
+        raise ValueError("Cannot delete the library root folder.")
+    target_dir = _safe_resolve_inside(base_resolved, norm_folder)
+    if not target_dir.exists() or not target_dir.is_dir():
+        raise FileNotFoundError(f"Folder not found: {norm_folder}")
+
+    for item in target_dir.rglob("*"):
+        if item.is_file() and not item.name.startswith("."):
+            raise ValueError("Folder is not empty — move or delete its tracks first.")
+
+    shutil.rmtree(target_dir)
+
+    rules = load_folder_rules(rules_file)
+    kept = [r for r in rules if r.relative_path != norm_folder and not r.relative_path.startswith(f"{norm_folder}/")]
+    if len(kept) != len(rules):
+        save_folder_rules(kept, rules_file)
+
+    return {"deleted": True, "folder": norm_folder}
+
+
+def export_folder_m3u(
+    base_dir: Path,
+    folder: str = "__all__",
+    *,
+    rules_file: Optional[Path] = None,
+) -> str:
+    """Export tracks in the active library (or a specific subfolder) as an #EXTM3U playlist."""
+    snapshot = scan_library(base_dir, rules_file)
+    norm_folder = "" if folder == "" else (folder if folder == "__all__" else _normalize_rel_path(folder))
+    base_resolved = base_dir.expanduser().resolve(strict=False)
+
+    lines = ["#EXTM3U"]
+    for track in snapshot.tracks:
+        if norm_folder == "":
+            if track.folder != "":
+                continue
+        elif norm_folder != "__all__":
+            if track.folder != norm_folder and not track.folder.startswith(f"{norm_folder}/"):
+                continue
+
+        duration = -1
+        try:
+            tags = read_embedded_tags(_safe_resolve_inside(base_resolved, track.rel_path))
+            if tags.duration_sec is not None:
+                duration = int(round(tags.duration_sec))
+        except Exception:  # noqa: BLE001
+            pass
+
+        artist_str = ", ".join(track.artists) if track.artists else "Unknown Artist"
+        label = f"{artist_str} - {track.title or Path(track.filename).stem}"
+        lines.append(f"#EXTINF:{duration},{label}")
+        lines.append(track.rel_path)
+
+    return "\n".join(lines) + "\n"
+

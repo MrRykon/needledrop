@@ -621,6 +621,8 @@ def _apply_id3_frames(
     meta: TrackMetadata,
     cover_bytes: Optional[bytes] = None,
     lyrics: Optional[str] = None,
+    *,
+    clear_empty: bool = False,
 ) -> None:
     """Write Picard-compatible ID3v2.4 frames shared by MP3 and WAVE containers."""
     artists_str = ", ".join(meta.artists) if meta.artists else ""
@@ -629,19 +631,29 @@ def _apply_id3_frames(
     if artists_str:
         tags.delall("TPE1")
         tags.add(TPE1(encoding=Encoding.UTF8, text=artists_str))
+    elif clear_empty:
+        tags.delall("TPE1")
     if meta.album_artist:
         tags.delall("TPE2")
         tags.add(TPE2(encoding=Encoding.UTF8, text=meta.album_artist))
+    elif clear_empty:
+        tags.delall("TPE2")
     if meta.album:
         tags.delall("TALB")
         tags.add(TALB(encoding=Encoding.UTF8, text=meta.album))
+    elif clear_empty:
+        tags.delall("TALB")
     if meta.year:
         tags.delall("TDRC")
         tags.add(TDRC(encoding=Encoding.UTF8, text=str(meta.year)))
+    elif clear_empty:
+        tags.delall("TDRC")
     if meta.track_number:
         tags.delall("TRCK")
         trck = f"{meta.track_number}/{meta.total_tracks}" if meta.total_tracks else str(meta.track_number)
         tags.add(TRCK(encoding=Encoding.UTF8, text=trck))
+    elif clear_empty:
+        tags.delall("TRCK")
     if meta.disc_number:
         tags.delall("TPOS")
         tpos = f"{meta.disc_number}/{meta.total_discs}" if meta.total_discs else str(meta.disc_number)
@@ -649,12 +661,18 @@ def _apply_id3_frames(
     if meta.genre:
         tags.delall("TCON")
         tags.add(TCON(encoding=Encoding.UTF8, text=meta.genre))
+    elif clear_empty:
+        tags.delall("TCON")
     if meta.label:
         tags.delall("TPUB")
         tags.add(TPUB(encoding=Encoding.UTF8, text=meta.label))
+    elif clear_empty:
+        tags.delall("TPUB")
     if meta.isrc:
         tags.delall("TSRC")
         tags.add(TSRC(encoding=Encoding.UTF8, text=meta.isrc))
+    elif clear_empty:
+        tags.delall("TSRC")
     if meta.musicbrainz_recording_id:
         tags.delall("UFID:http://musicbrainz.org")
         tags.add(
@@ -686,31 +704,35 @@ def _apply_id3_frames(
         )
 
 
-def _apply_vorbis_tags(audio: Any, meta: TrackMetadata, artists_str: str, lyrics: Optional[str]) -> None:
+def _apply_vorbis_tags(
+    audio: Any,
+    meta: TrackMetadata,
+    artists_str: str,
+    lyrics: Optional[str],
+    *,
+    clear_empty: bool = False,
+) -> None:
+    def _set_or_clear(key: str, val: Optional[str]) -> None:
+        if val:
+            audio[key] = val
+        elif clear_empty and key in audio:
+            del audio[key]
+
     audio["title"] = meta.title
-    if artists_str:
-        audio["artist"] = artists_str
-    if meta.album_artist:
-        audio["albumartist"] = meta.album_artist
-    if meta.album:
-        audio["album"] = meta.album
-    if meta.year:
-        audio["date"] = str(meta.year)
-    if meta.track_number:
-        audio["tracknumber"] = str(meta.track_number)
-    if meta.total_tracks:
-        audio["tracktotal"] = str(meta.total_tracks)
+    _set_or_clear("artist", artists_str)
+    _set_or_clear("albumartist", meta.album_artist)
+    _set_or_clear("album", meta.album)
+    _set_or_clear("date", str(meta.year) if meta.year else "")
+    _set_or_clear("tracknumber", str(meta.track_number) if meta.track_number else "")
+    _set_or_clear("tracktotal", str(meta.total_tracks) if meta.total_tracks else "")
     if meta.disc_number:
         audio["discnumber"] = str(meta.disc_number)
     if meta.total_discs:
         audio["disctotal"] = str(meta.total_discs)
-    if meta.genre:
-        audio["genre"] = meta.genre
-    if meta.label:
-        audio["label"] = meta.label
-        audio["organization"] = meta.label
-    if meta.isrc:
-        audio["isrc"] = meta.isrc
+    _set_or_clear("genre", meta.genre)
+    _set_or_clear("label", meta.label)
+    _set_or_clear("organization", meta.label)
+    _set_or_clear("isrc", meta.isrc)
     if meta.musicbrainz_recording_id:
         audio["musicbrainz_trackid"] = meta.musicbrainz_recording_id
     if meta.musicbrainz_album_id:
@@ -728,6 +750,8 @@ def embed_metadata(
     meta: TrackMetadata,
     cover_bytes: Optional[bytes] = None,
     lyrics: Optional[str] = None,
+    *,
+    clear_empty: bool = False,
 ) -> None:
     """Embed Picard-compatible metadata, album art, ISRC, MBIDs, and lyrics via Mutagen."""
     ext = file_path.suffix.lower()
@@ -735,7 +759,7 @@ def embed_metadata(
 
     if ext == ".flac":
         audio = FLAC(str(file_path))
-        _apply_vorbis_tags(audio, meta, artists_str, lyrics)
+        _apply_vorbis_tags(audio, meta, artists_str, lyrics, clear_empty=clear_empty)
         if cover_bytes:
             pic = Picture()
             pic.type = 3
@@ -755,7 +779,7 @@ def embed_metadata(
         if mp3.tags is None:
             mp3.add_tags()
         assert isinstance(mp3.tags, ID3)
-        _apply_id3_frames(mp3.tags, meta, cover_bytes, lyrics)
+        _apply_id3_frames(mp3.tags, meta, cover_bytes, lyrics, clear_empty=clear_empty)
         mp3.save(v2_version=4)
         return
 
@@ -763,25 +787,24 @@ def embed_metadata(
         mp4 = MP4(str(file_path))
         if mp4.tags is None:
             mp4.add_tags()
+
+        def _mp4_set_or_clear(key: str, val: Optional[Any]) -> None:
+            if val is not None:
+                mp4[key] = val
+            elif clear_empty and key in mp4:
+                del mp4[key]
+
         mp4["\xa9nam"] = [meta.title]
-        if artists_str:
-            mp4["\xa9ART"] = [artists_str]
-        if meta.album_artist:
-            mp4["aART"] = [meta.album_artist]
-        if meta.album:
-            mp4["\xa9alb"] = [meta.album]
-        if meta.year:
-            mp4["\xa9day"] = [str(meta.year)]
-        if meta.track_number:
-            mp4["trkn"] = [(meta.track_number, meta.total_tracks or 0)]
+        _mp4_set_or_clear("\xa9ART", [artists_str] if artists_str else None)
+        _mp4_set_or_clear("aART", [meta.album_artist] if meta.album_artist else None)
+        _mp4_set_or_clear("\xa9alb", [meta.album] if meta.album else None)
+        _mp4_set_or_clear("\xa9day", [str(meta.year)] if meta.year else None)
+        _mp4_set_or_clear("trkn", [(meta.track_number, meta.total_tracks or 0)] if meta.track_number else None)
         if meta.disc_number:
             mp4["disk"] = [(meta.disc_number, meta.total_discs or 0)]
-        if meta.genre:
-            mp4["\xa9gen"] = [meta.genre]
-        if meta.label:
-            mp4["----:com.apple.iTunes:LABEL"] = [meta.label.encode("utf-8")]
-        if meta.isrc:
-            mp4["----:com.apple.iTunes:ISRC"] = [meta.isrc.encode("utf-8")]
+        _mp4_set_or_clear("\xa9gen", [meta.genre] if meta.genre else None)
+        _mp4_set_or_clear("----:com.apple.iTunes:LABEL", [meta.label.encode("utf-8")] if meta.label else None)
+        _mp4_set_or_clear("----:com.apple.iTunes:ISRC", [meta.isrc.encode("utf-8")] if meta.isrc else None)
         if meta.musicbrainz_recording_id:
             mp4["----:com.apple.iTunes:MusicBrainz Track Id"] = [
                 meta.musicbrainz_recording_id.encode("utf-8")
@@ -809,7 +832,7 @@ def embed_metadata(
 
     if ext == ".opus":
         opus = OggOpus(str(file_path))
-        _apply_vorbis_tags(opus, meta, artists_str, lyrics)
+        _apply_vorbis_tags(opus, meta, artists_str, lyrics, clear_empty=clear_empty)
         if cover_bytes:
             import base64
 
@@ -828,7 +851,7 @@ def embed_metadata(
         if wav.tags is None:
             wav.add_tags()
         assert isinstance(wav.tags, ID3)
-        _apply_id3_frames(wav.tags, meta, cover_bytes, lyrics)
+        _apply_id3_frames(wav.tags, meta, cover_bytes, lyrics, clear_empty=clear_empty)
         wav.save()
         return
 
@@ -1139,6 +1162,91 @@ def read_embedded_tags(file_path: Path) -> AudioTagsResponse:
     )
 
 
+def read_embedded_cover(file_path: Path) -> Optional[tuple[bytes, str]]:
+    """Extract raw embedded cover artwork bytes and MIME type from an audio file."""
+    if not file_path.exists():
+        return None
+    ext = file_path.suffix.lower()
+    try:
+        if ext == ".flac":
+            audio = FLAC(str(file_path))
+            if audio.pictures:
+                pic = audio.pictures[0]
+                if pic.data:
+                    return bytes(pic.data), (pic.mime or _guess_image_mime(bytes(pic.data)))
+            return None
+
+        if ext in {".mp3", ".wav"}:
+            if ext == ".mp3":
+                mp3 = MP3(str(file_path), ID3=ID3)
+                tags = mp3.tags
+            else:
+                wav = WAVE(str(file_path))
+                tags = wav.tags
+            if isinstance(tags, ID3):
+                for key in tags.keys():
+                    if key.startswith("APIC"):
+                        frame = tags.get(key)
+                        data = getattr(frame, "data", None)
+                        if data:
+                            mime = getattr(frame, "mime", None) or _guess_image_mime(bytes(data))
+                            return bytes(data), mime
+            return None
+
+        if ext in {".m4a", ".mp4"}:
+            mp4 = MP4(str(file_path))
+            covers = mp4.tags.get("covr") if mp4.tags else None
+            if covers:
+                raw = covers[0]
+                data = bytes(raw)
+                img_fmt = getattr(raw, "imageformat", None)
+                mime = "image/png" if img_fmt == MP4Cover.FORMAT_PNG else _guess_image_mime(data)
+                return data, mime
+            return None
+
+        if ext == ".opus":
+            import base64
+
+            opus = OggOpus(str(file_path))
+            encoded_list = opus.get("metadata_block_picture")
+            if encoded_list:
+                pic = Picture(base64.b64decode(encoded_list[0]))
+                if pic.data:
+                    return bytes(pic.data), (pic.mime or _guess_image_mime(bytes(pic.data)))
+            return None
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not read embedded cover from %s: %s", file_path, exc)
+    return None
+
+
+def read_embedded_lyrics(file_path: Path) -> Optional[str]:
+    """Return full (untruncated) embedded lyrics text from an audio file, if present."""
+    if not file_path.exists():
+        return None
+    ext = file_path.suffix.lower()
+    try:
+        if ext == ".flac":
+            return _first_text(FLAC(str(file_path)), "lyrics") or None
+        if ext == ".mp3":
+            mp3 = MP3(str(file_path), ID3=ID3)
+            if isinstance(mp3.tags, ID3):
+                return _extract_id3_tags(mp3.tags).get("lyrics") or None
+            return None
+        if ext in {".m4a", ".mp4"}:
+            mp4 = MP4(str(file_path))
+            return _first_text(mp4.tags, "\xa9lyr") or None
+        if ext == ".opus":
+            return _first_text(OggOpus(str(file_path)), "lyrics") or None
+        if ext == ".wav":
+            wav = WAVE(str(file_path))
+            if isinstance(wav.tags, ID3):
+                return _extract_id3_tags(wav.tags).get("lyrics") or None
+            return None
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not read embedded lyrics from %s: %s", file_path, exc)
+    return None
+
+
 def _normalize_audio_file(file_path: Path, ffmpeg_path: str) -> None:
     """Apply EBU R128 loudness normalization (-14 LUFS) atomically via FFmpeg."""
     tmp_out = file_path.with_name(f".{file_path.stem}.norm_{uuid.uuid4().hex[:6]}{file_path.suffix}")
@@ -1352,6 +1460,8 @@ class DownloadManager:
         self._job_dirs: dict[str, Path] = {}
         self._job_sizes: dict[str, int] = {}
         self._job_failed_counts: dict[str, int] = {}
+        self._job_failed_tracks: dict[str, list[TrackMetadata]] = {}
+        self._job_start_times: dict[str, float] = {}
         self._state_lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="needledrop")
 
@@ -1404,7 +1514,7 @@ class DownloadManager:
                 self._paused.add(job_id)
                 ev = self._pause_events.setdefault(job_id, threading.Event())
                 ev.clear()
-                updated = job.model_copy(update={"status": "paused"})
+                updated = job.model_copy(update={"status": "paused", "eta_seconds": None})
                 self._jobs[job_id] = updated
                 return updated
             return job
@@ -1439,17 +1549,21 @@ class DownloadManager:
                 if ev is not None:
                     ev.set()
                 updated = job.model_copy(
-                    update={"status": "cancelled", "error": "Cancelled by user"}
+                    update={"status": "cancelled", "eta_seconds": None, "error": "Cancelled by user"}
                 )
                 self._jobs[job_id] = updated
                 return updated
             return job
 
-    def retry_job(self, job_id: str) -> Optional[JobStatus]:
-        """Re-enqueue a previously submitted download request."""
-        req = self._requests.get(job_id)
+    def retry_job(self, job_id: str, *, failed_only: bool = False) -> Optional[JobStatus]:
+        """Re-enqueue a previously submitted download request (or only its failed tracks)."""
+        with self._state_lock:
+            req = self._requests.get(job_id)
+            failed_tracks = list(self._job_failed_tracks.get(job_id, []))
         if req is None:
             return None
+        if failed_only and failed_tracks:
+            req = req.model_copy(update={"tracks": failed_tracks})
         return self.enqueue(req)
 
     def _wait_if_paused(self, job_id: Optional[str]) -> None:
@@ -1508,6 +1622,7 @@ class DownloadManager:
                 file_path=str(output_path),
                 download_dir=str(target_dir),
                 file_size_bytes=size_bytes,
+                eta_seconds=None,
                 error=None,
             )
 
@@ -1542,6 +1657,7 @@ class DownloadManager:
             self._update(
                 job_id,
                 status="error",
+                eta_seconds=None,
                 error=str(exc) or "Download failed. Please check the URL and try again.",
             )
 
@@ -1698,11 +1814,17 @@ class DownloadManager:
                 progress_state["done"] += 1
                 done = progress_state["done"]
                 done_pct = min(99, int((done / total) * 100))
+                started = self._job_start_times.get(job_id)
+                eta_seconds: Optional[int] = None
+                if started is not None and 0 < done < total:
+                    elapsed = max(0.01, time.monotonic() - started)
+                    eta_seconds = max(1, int((elapsed / done) * (total - done)))
             self._update(
                 job_id,
                 progress=done_pct,
                 current_track=meta.title,
                 completed_tracks=done,
+                eta_seconds=eta_seconds,
             )
             return audio_file
         finally:
@@ -1732,6 +1854,9 @@ class DownloadManager:
         progress_state = {"done": 0}
         produced_files: list[Path] = []
         errors: list[BaseException] = []
+        failed_tracks_meta: list[TrackMetadata] = []
+        with self._state_lock:
+            self._job_start_times[job_id] = time.monotonic()
 
         workers = min(max(1, req.concurrent_downloads), total)
         if workers == 1 or total == 1:
@@ -1748,6 +1873,7 @@ class DownloadManager:
                         raise
                     logger.warning("Track '%s' failed (%s); continuing batch.", meta.title, exc)
                     errors.append(exc)
+                    failed_tracks_meta.append(meta)
         else:
             ordered_results: dict[int, Path] = {}
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="nd-track") as pool:
@@ -1777,6 +1903,7 @@ class DownloadManager:
                             "Track '%s' failed (%s); continuing batch.", meta.title, exc
                         )
                         errors.append(exc)
+                        failed_tracks_meta.append(meta)
             produced_files = [ordered_results[i] for i in sorted(ordered_results)]
 
         if not produced_files:
@@ -1784,9 +1911,11 @@ class DownloadManager:
                 raise RuntimeError(str(errors[0]))
             raise RuntimeError("No audio tracks were downloaded.")
 
-        self._job_failed_counts[job_id] = len(errors)
-        self._job_sizes[job_id] = sum(p.stat().st_size for p in produced_files if p.exists())
-        self._job_dirs[job_id] = produced_files[0].parent
+        with self._state_lock:
+            self._job_failed_counts[job_id] = len(errors)
+            self._job_failed_tracks[job_id] = failed_tracks_meta
+            self._job_sizes[job_id] = sum(p.stat().st_size for p in produced_files if p.exists())
+            self._job_dirs[job_id] = produced_files[0].parent
         if len(produced_files) == 1:
             return produced_files[0]
 
