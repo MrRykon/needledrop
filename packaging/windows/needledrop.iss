@@ -227,7 +227,7 @@ var
 begin
   TargetDir := WizardForm.DirEdit.Text;
   DetectExistingInstall(TargetDir, InstallMode, DetectedOldVersion);
-  if not Assigned(UpdateNoticeLabel) then
+  if UpdateNoticeLabel = nil then
     Exit;
 
   if InstallMode = imUpgrade then
@@ -254,7 +254,7 @@ end;
 
 procedure DirEditOnChange(Sender: TObject);
 begin
-  if Assigned(OrigDirEditOnChange) then
+  if OrigDirEditOnChange <> nil then
     OrigDirEditOnChange(Sender);
   RefreshDirDetection;
 end;
