@@ -105,6 +105,14 @@
             Manage Folders
             <span class="nav-count" id="folders-count" hidden>0</span>
           </button>
+          <button type="button" class="nav-tab" data-view="player" id="nav-player">
+            Music Player
+            <span class="nav-count" id="player-count" hidden>0</span>
+          </button>
+          <button type="button" class="nav-tab" data-view="stems" id="nav-stems">
+            Stem Studio
+            <span class="nav-count" id="stems-count" hidden>0</span>
+          </button>
         </nav>
       </div>
 
@@ -602,6 +610,317 @@
         </div>
       </div>
     </section>
+
+    <!-- Full Music Player & 2000s Light-Show Visualizer View -->
+    <section id="view-player" class="container player-section" aria-labelledby="player-heading" hidden>
+      <div class="history-header">
+        <div>
+          <h1 id="player-heading" class="history-title">Music Player</h1>
+          <p class="history-subtitle">Play your installed music library with classic 2000s audio-reactive light shows, a 5-band graphic EQ, sleep timer, and synced lyrics.</p>
+        </div>
+        <div class="history-actions">
+          <button type="button" id="pv-demo-btn" class="btn btn-secondary btn-sm">Demo Light Show</button>
+          <button type="button" id="pv-refresh-btn" class="btn btn-ghost btn-sm">Refresh Library</button>
+        </div>
+      </div>
+
+      <!-- Dark Audio-Reactive Stage (paused offscreen via content-visibility) -->
+      <div id="player-viz-stage" class="player-viz-stage">
+        <canvas id="player-visualizer" class="player-visualizer" aria-label="Audio-reactive 2000s light show visualizer"></canvas>
+
+        <div class="pv-hud-top">
+          <div class="pv-preset-group" role="toolbar" focusgroup="toolbar wrap" aria-label="Visualizer preset">
+            <button type="button" class="pv-chip is-active" data-viz-preset="alchemy" aria-pressed="true">Alchemy</button>
+            <button type="button" class="pv-chip" data-viz-preset="battery" aria-pressed="false">Battery</button>
+            <button type="button" class="pv-chip" data-viz-preset="bars" aria-pressed="false">Bars &amp; Peaks</button>
+            <button type="button" class="pv-chip" data-viz-preset="ambience" aria-pressed="false">Ambience</button>
+          </div>
+          <div class="pv-hud-tools">
+            <button type="button" id="pv-autocycle-btn" class="pv-chip" aria-pressed="false" title="Automatically cycle visualizer presets every 14s">Auto-Cycle</button>
+            <button type="button" id="pv-fullscreen-btn" class="pv-chip" title="Toggle fullscreen visualizer (F)">Fullscreen</button>
+          </div>
+        </div>
+
+        <div class="pv-hud-bottom">
+          <div class="pv-now-playing">
+            <img id="pv-cover" src="/assets/demo-cover.jpg" alt="" width="64" height="64" class="pv-cover">
+            <div class="pv-meta">
+              <div class="pv-title-row">
+                <strong id="pv-title" class="pv-title">Select a track to play</strong>
+                <span id="pv-format" class="badge-mono pv-format-badge">READY</span>
+              </div>
+              <span id="pv-artist" class="pv-artist">Your installed library appears below</span>
+              <span id="pv-lyric-overlay" class="pv-lyric-overlay" hidden></span>
+            </div>
+          </div>
+          <div class="pv-stage-actions">
+            <button type="button" id="pv-split-btn" class="btn btn-secondary btn-sm pv-split-btn" disabled title="Open this track in Stem Studio">Split Stems</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Full Player Transport Deck -->
+      <div class="pv-transport-card">
+        <div class="pv-seek-row">
+          <span id="pv-time" class="mono-meta">0:00</span>
+          <input type="range" id="pv-seek" class="studio-slider pv-seek" min="0" max="100" value="0" aria-label="Seek music player">
+          <span id="pv-duration" class="mono-meta">0:00</span>
+        </div>
+        <div class="pv-controls-row">
+          <div class="pv-transport-btns" role="toolbar" focusgroup="toolbar wrap" aria-label="Music player controls">
+            <button type="button" id="pv-shuffle-btn" class="btn btn-ghost btn-sm" aria-pressed="false" title="Shuffle (S)">Shuffle</button>
+            <button type="button" id="pv-prev-btn" class="btn btn-secondary btn-sm" aria-label="Previous track" title="Previous (P)">Prev</button>
+            <button type="button" id="pv-play-btn" class="btn btn-primary btn-sm pv-play-btn" aria-label="Play or pause" title="Play / Pause (Space)">Play</button>
+            <button type="button" id="pv-next-btn" class="btn btn-secondary btn-sm" aria-label="Next track" title="Next (N)">Next</button>
+            <button type="button" id="pv-repeat-btn" class="btn btn-ghost btn-sm" aria-pressed="false" title="Repeat (R)">Repeat: Off</button>
+            <button type="button" id="pv-speed-btn" class="btn btn-ghost btn-sm" title="Cycle playback speed">1×</button>
+          </div>
+          <div class="pv-volume-wrap">
+            <span id="pv-queue-pos" class="mono-meta" hidden>1 / 1</span>
+            <button type="button" id="pv-mute-btn" class="btn btn-ghost btn-sm" aria-pressed="false" title="Mute (M)">Vol</button>
+            <input type="range" id="pv-volume" class="studio-slider pv-volume" min="0" max="100" value="85" aria-label="Player volume">
+          </div>
+        </div>
+      </div>
+
+      <!-- Installed Music Library + EQ / Sleep / Lyrics Deck -->
+      <div class="pv-workspace-grid">
+        <div class="pv-library-card">
+          <div class="pv-library-header">
+            <div>
+              <h2 class="panel-title">Installed Music Library</h2>
+              <p id="pv-analytics" class="panel-note">0 tracks · 0:00 total</p>
+            </div>
+            <button type="button" id="pv-play-all-btn" class="btn btn-primary btn-sm" disabled>Play All</button>
+          </div>
+          <div class="pv-library-toolbar">
+            <input type="search" id="pv-search" class="history-search" placeholder="Search title, artist, album, or genre…" aria-label="Search installed music">
+            <select id="pv-folder-filter" class="history-sort" aria-label="Filter by folder">
+              <option value="__all__">All Folders</option>
+            </select>
+          </div>
+          <div id="pv-empty" class="empty-state empty-compact" hidden>
+            <p class="empty-title">No installed tracks found</p>
+            <p class="empty-desc">Download music in Downloader, choose your folder in Manage Folders, or click Demo Light Show above.</p>
+          </div>
+          <ul id="pv-tracks-list" class="pv-tracks-list" role="list"></ul>
+        </div>
+
+        <aside class="pv-rack" aria-label="Equalizer, sleep timer, and lyrics">
+          <!-- 5-Band Graphic Equalizer -->
+          <div class="pv-rack-card">
+            <div class="pv-rack-head">
+              <h2 class="panel-title">5-Band Equalizer</h2>
+              <span class="badge-mono">REAL-TIME</span>
+            </div>
+            <div class="pv-eq-presets" role="group" aria-label="Equalizer presets">
+              <button type="button" class="filter-chip" data-eq-preset="flat" aria-pressed="true">Flat</button>
+              <button type="button" class="filter-chip" data-eq-preset="bass" aria-pressed="false">Bass</button>
+              <button type="button" class="filter-chip" data-eq-preset="vocal" aria-pressed="false">Vocal</button>
+              <button type="button" class="filter-chip" data-eq-preset="electronic" aria-pressed="false">Electronic</button>
+              <button type="button" class="filter-chip" data-eq-preset="acoustic" aria-pressed="false">Acoustic</button>
+              <button type="button" class="filter-chip" data-eq-preset="late_night" aria-pressed="false">Night</button>
+            </div>
+            <div class="pv-eq-bands">
+              <div class="pv-eq-band">
+                <label for="eq-band-0" class="mono-meta">60 Hz</label>
+                <input type="range" id="eq-band-0" class="eq-slider" data-eq-index="0" min="-12" max="12" step="0.5" value="0" aria-label="60 Hz gain in dB">
+                <span id="eq-val-0" class="mono-meta eq-val">0.0 dB</span>
+              </div>
+              <div class="pv-eq-band">
+                <label for="eq-band-1" class="mono-meta">230 Hz</label>
+                <input type="range" id="eq-band-1" class="eq-slider" data-eq-index="1" min="-12" max="12" step="0.5" value="0" aria-label="230 Hz gain in dB">
+                <span id="eq-val-1" class="mono-meta eq-val">0.0 dB</span>
+              </div>
+              <div class="pv-eq-band">
+                <label for="eq-band-2" class="mono-meta">910 Hz</label>
+                <input type="range" id="eq-band-2" class="eq-slider" data-eq-index="2" min="-12" max="12" step="0.5" value="0" aria-label="910 Hz gain in dB">
+                <span id="eq-val-2" class="mono-meta eq-val">0.0 dB</span>
+              </div>
+              <div class="pv-eq-band">
+                <label for="eq-band-3" class="mono-meta">3.6 kHz</label>
+                <input type="range" id="eq-band-3" class="eq-slider" data-eq-index="3" min="-12" max="12" step="0.5" value="0" aria-label="3.6 kHz gain in dB">
+                <span id="eq-val-3" class="mono-meta eq-val">0.0 dB</span>
+              </div>
+              <div class="pv-eq-band">
+                <label for="eq-band-4" class="mono-meta">14 kHz</label>
+                <input type="range" id="eq-band-4" class="eq-slider" data-eq-index="4" min="-12" max="12" step="0.5" value="0" aria-label="14 kHz gain in dB">
+                <span id="eq-val-4" class="mono-meta eq-val">0.0 dB</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sleep Timer -->
+          <div class="pv-rack-card">
+            <div class="pv-rack-head">
+              <h2 class="panel-title">Sleep Timer</h2>
+              <span id="pv-sleep-countdown" class="mono-meta">Off</span>
+            </div>
+            <div class="pv-sleep-group" role="group" aria-label="Sleep timer duration">
+              <button type="button" class="filter-chip" data-sleep-min="0" aria-pressed="true">Off</button>
+              <button type="button" class="filter-chip" data-sleep-min="15" aria-pressed="false">15m</button>
+              <button type="button" class="filter-chip" data-sleep-min="30" aria-pressed="false">30m</button>
+              <button type="button" class="filter-chip" data-sleep-min="60" aria-pressed="false">60m</button>
+            </div>
+            <p class="panel-note">Smoothly fades volume down during the last 5 seconds before pausing playback.</p>
+          </div>
+
+          <!-- Live Synced Lyrics -->
+          <div class="pv-rack-card">
+            <div class="pv-rack-head">
+              <h2 class="panel-title">Live Synced Lyrics</h2>
+              <span class="badge-mono">LRC</span>
+            </div>
+            <div id="pv-lyrics-box" class="pv-lyrics-box" aria-live="polite">
+              <p class="panel-note">Play a track to display timestamped lyrics here.</p>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Stem Studio View (inspired by danielravina/stemkit) -->
+    <section id="view-stems" class="container stems-section" aria-labelledby="stems-heading" hidden>
+      <div class="history-header">
+        <div>
+          <h1 id="stems-heading" class="history-title">Stem Studio</h1>
+          <p class="history-subtitle">
+            Split any installed track or YouTube / Spotify link into vocals, drums, bass, guitar, piano &amp; other stems — with Karaoke &amp; Acapella presets and WAV / FLAC / MP3 export.
+            Inspired by <a href="https://github.com/danielravina/stemkit" target="_blank" rel="noopener noreferrer">danielravina/stemkit</a> (MIT).
+          </p>
+        </div>
+        <div class="stems-engine-box">
+          <span id="stems-engine-badge" class="badge-mono">Checking engine…</span>
+          <button type="button" id="stems-install-ai-btn" class="btn btn-secondary btn-sm">Install AI Engine (~2 GB)</button>
+        </div>
+      </div>
+
+      <p id="stems-engine-note" class="stems-engine-note">
+        <strong>Instant Fast DSP</strong> uses bundled FFmpeg with zero extra download (spectral/mid-side split for quick Karaoke &amp; practice).
+        Optional <strong>AI Studio Demucs</strong> downloads PyTorch + neural models once (~2 GB) for studio-grade separation.
+      </p>
+
+      <!-- Split New Track Card -->
+      <div class="stems-card">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Separate New Track</h2>
+            <p class="panel-note">Choose a song from your installed library or paste a YouTube / Spotify link.</p>
+          </div>
+          <div class="mode-toggle" role="tablist" aria-label="Stem source mode">
+            <button type="button" role="tab" id="stems-src-lib-btn" class="mode-btn is-active" aria-selected="true">From Library</button>
+            <button type="button" role="tab" id="stems-src-url-btn" class="mode-btn" aria-selected="false">YouTube / Spotify URL</button>
+          </div>
+        </div>
+
+        <form id="stems-form" class="stems-form">
+          <div id="stems-lib-field" class="tag-field stems-field-wide">
+            <label for="stems-track-select">Installed Library Track</label>
+            <select id="stems-track-select">
+              <option value="">Loading library tracks…</option>
+            </select>
+          </div>
+          <div id="stems-url-field" class="tag-field stems-field-wide" hidden>
+            <label for="stems-url-input">YouTube or Spotify Track URL</label>
+            <input type="url" id="stems-url-input" placeholder="https://www.youtube.com/watch?v=… or https://open.spotify.com/track/…">
+          </div>
+
+          <div class="stems-options-grid">
+            <div class="tag-field">
+              <label for="stems-count-select">Stems</label>
+              <select id="stems-count-select">
+                <option value="4" selected>4 Stems (Vocals, Drums, Bass, Other)</option>
+                <option value="6">6 Stems (+ Guitar &amp; Piano)</option>
+              </select>
+            </div>
+            <div class="tag-field">
+              <label for="stems-engine-select">Separation Engine</label>
+              <select id="stems-engine-select">
+                <option value="auto" selected>Auto (AI if installed, else Fast DSP)</option>
+                <option value="fast_dsp">Fast DSP (Bundled FFmpeg, instant)</option>
+                <option value="demucs">AI Demucs (~2 GB required)</option>
+              </select>
+            </div>
+            <div class="tag-field">
+              <label for="stems-format-select">Export Format</label>
+              <select id="stems-format-select">
+                <option value="wav" selected>WAV · Uncompressed</option>
+                <option value="flac">FLAC · Lossless</option>
+                <option value="mp3">MP3 · 320 kbps</option>
+              </select>
+            </div>
+            <div class="stems-submit-wrap">
+              <button type="submit" id="stems-separate-btn" class="btn btn-primary">Separate Stems</button>
+            </div>
+          </div>
+        </form>
+
+        <div id="stems-progress-card" class="stems-progress-card" hidden>
+          <div class="queue-top">
+            <span id="stems-progress-label" class="queue-title">Separating stems…</span>
+            <span id="stems-progress-pct" class="queue-stage">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="stems-progress-fill" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Synchronized Multi-Stem DAW Mixer -->
+      <div id="stems-mixer-card" class="stems-card" hidden>
+        <div class="stems-mixer-header">
+          <div>
+            <h2 id="stems-mixer-title" class="panel-title">Active Project</h2>
+            <p id="stems-mixer-meta" class="panel-note">—</p>
+          </div>
+          <div class="stems-preset-row" role="toolbar" focusgroup="toolbar wrap" aria-label="Stem mix presets">
+            <button type="button" class="filter-chip" data-stem-preset="all" aria-pressed="true">All Stems</button>
+            <button type="button" class="filter-chip" data-stem-preset="karaoke" aria-pressed="false">Karaoke</button>
+            <button type="button" class="filter-chip" data-stem-preset="acapella" aria-pressed="false">Acapella</button>
+            <button type="button" class="filter-chip" data-stem-preset="drums_bass" aria-pressed="false">Drums + Bass</button>
+          </div>
+        </div>
+
+        <div class="stems-transport">
+          <button type="button" id="stems-play-btn" class="btn btn-primary btn-sm">Play Mix</button>
+          <button type="button" id="stems-stop-btn" class="btn btn-secondary btn-sm">Stop</button>
+          <span id="stems-time" class="mono-meta">0:00</span>
+          <input type="range" id="stems-seek" class="studio-slider stems-seek" min="0" max="100" value="0" aria-label="Seek stem mix">
+          <span id="stems-duration" class="mono-meta">0:00</span>
+        </div>
+
+        <div id="stems-lanes" class="stems-lanes"></div>
+
+        <div class="stems-export-bar">
+          <div class="stems-export-controls">
+            <label for="stems-export-format" class="visually-hidden">Export mix format</label>
+            <select id="stems-export-format" class="history-sort">
+              <option value="wav">Export WAV</option>
+              <option value="flac">Export FLAC</option>
+              <option value="mp3">Export MP3 (320k)</option>
+            </select>
+            <button type="button" id="stems-export-btn" class="btn btn-primary btn-sm">Export Current Mix</button>
+          </div>
+          <span id="stems-export-result" class="mono-meta"></span>
+        </div>
+      </div>
+
+      <!-- Saved Stem Projects -->
+      <div class="stems-card">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Saved Stem Projects</h2>
+            <p class="panel-note">Stored cleanly inside <code>&lt;library&gt;/Stems/</code> alongside your music.</p>
+          </div>
+          <button type="button" id="stems-refresh-btn" class="btn btn-ghost btn-sm">Refresh</button>
+        </div>
+        <div id="stems-projects-empty" class="empty-state empty-compact" hidden>
+          <p class="empty-title">No stem projects yet</p>
+          <p class="empty-desc">Separate any track above to open the multi-stem Karaoke / Acapella mixer.</p>
+        </div>
+        <ul id="stems-projects-list" class="stems-projects-list" role="list"></ul>
+      </div>
+    </section>
   </main>
 
   <!-- Docked Audio Preview Mini-Player -->
@@ -1032,7 +1351,10 @@
           <div class="shortcut-row"><dt><kbd>1</kbd></dt><dd>Switch to Downloader</dd></div>
           <div class="shortcut-row"><dt><kbd>2</kbd></dt><dd>Switch to Library &amp; History</dd></div>
           <div class="shortcut-row"><dt><kbd>3</kbd></dt><dd>Switch to Manage Folders</dd></div>
+          <div class="shortcut-row"><dt><kbd>4</kbd></dt><dd>Switch to Music Player</dd></div>
+          <div class="shortcut-row"><dt><kbd>5</kbd></dt><dd>Switch to Stem Studio</dd></div>
           <div class="shortcut-row"><dt><kbd>Space</kbd></dt><dd>Play / pause audio preview</dd></div>
+          <div class="shortcut-row"><dt><kbd>F</kbd> / <kbd>V</kbd></dt><dd>Fullscreen visualizer / cycle light show</dd></div>
           <div class="shortcut-row"><dt><kbd>N</kbd> / <kbd>P</kbd></dt><dd>Next / previous track</dd></div>
           <div class="shortcut-row"><dt><kbd>S</kbd> / <kbd>R</kbd></dt><dd>Toggle shuffle / cycle repeat</dd></div>
           <div class="shortcut-row"><dt><kbd>M</kbd> / <kbd>L</kbd></dt><dd>Mute audio / toggle synced lyrics</dd></div>

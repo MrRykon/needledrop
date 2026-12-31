@@ -7,6 +7,7 @@ import logging
 import os
 import shutil
 import subprocess
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,6 +49,13 @@ logger = logging.getLogger(__name__)
 
 FOLDER_RULES_FILE = get_app_paths().config_dir / "folder_rules.json"
 AUDIO_EXTENSIONS = {".flac", ".mp3", ".wav", ".m4a", ".alac", ".aac", ".opus", ".ogg"}
+
+_TAG_SCAN_CACHE_LOCK = threading.Lock()
+_TAG_SCAN_CACHE_MAX_ENTRIES = 4096
+_TAG_SCAN_CACHE: dict[
+    tuple[str, int, int],
+    tuple[str, list[str], str, str, Optional[int], str, Optional[float]],
+] = {}
 
 
 def _clean_list(values: list[str]) -> list[str]:
@@ -238,28 +246,63 @@ def scan_library(base_dir: Path, rules_file: Optional[Path] = None) -> FolderLib
             genre = ""
             year: Optional[int] = None
             fmt = fpath.suffix.lower().lstrip(".")
+            duration_sec: Optional[float] = None
+            size_bytes = 0
+            mtime_ns = 0
             try:
-                tags = read_embedded_tags(fpath)
-                title = tags.title or fpath.stem
-                artists = tags.artists or []
-                album = tags.album or ""
-                genre = tags.genre or ""
-                year = tags.year
-                fmt = tags.format or fmt
-            except Exception:  # noqa: BLE001
-                fb_artists, fb_title = _fallback_parse_filename(fpath.stem)
-                artists = fb_artists
-                title = fb_title
-
-            if not artists:
-                fb_artists, _ = _fallback_parse_filename(fpath.stem)
-                if fb_artists:
-                    artists = fb_artists
-
-            try:
-                size_bytes = fpath.stat().st_size
+                st = fpath.stat()
+                size_bytes = st.st_size
+                mtime_ns = st.st_mtime_ns
             except OSError:
-                size_bytes = 0
+                pass
+
+            cache_key = (str(fpath), mtime_ns, size_bytes)
+            cached: Optional[
+                tuple[str, list[str], str, str, Optional[int], str, Optional[float]]
+            ] = None
+            if mtime_ns > 0:
+                with _TAG_SCAN_CACHE_LOCK:
+                    cached = _TAG_SCAN_CACHE.get(cache_key)
+
+            if cached is not None:
+                title, cached_artists, album, genre, year, fmt, duration_sec = cached
+                artists = list(cached_artists)
+            else:
+                try:
+                    tags = read_embedded_tags(fpath)
+                    title = tags.title or fpath.stem
+                    artists = tags.artists or []
+                    album = tags.album or ""
+                    genre = tags.genre or ""
+                    year = tags.year
+                    fmt = tags.format or fmt
+                    duration_sec = tags.duration_sec
+                except Exception:  # noqa: BLE001
+                    fb_artists, fb_title = _fallback_parse_filename(fpath.stem)
+                    artists = fb_artists
+                    title = fb_title
+
+                if not artists:
+                    fb_artists, _ = _fallback_parse_filename(fpath.stem)
+                    if fb_artists:
+                        artists = fb_artists
+
+                if mtime_ns > 0:
+                    with _TAG_SCAN_CACHE_LOCK:
+                        if (
+                            cache_key not in _TAG_SCAN_CACHE
+                            and len(_TAG_SCAN_CACHE) >= _TAG_SCAN_CACHE_MAX_ENTRIES
+                        ):
+                            _TAG_SCAN_CACHE.pop(next(iter(_TAG_SCAN_CACHE)))
+                        _TAG_SCAN_CACHE[cache_key] = (
+                            title,
+                            list(artists),
+                            album,
+                            genre,
+                            year,
+                            fmt,
+                            duration_sec,
+                        )
 
             tracks.append(
                 LibraryTrackItem(
@@ -273,6 +316,7 @@ def scan_library(base_dir: Path, rules_file: Optional[Path] = None) -> FolderLib
                     year=year,
                     format=fmt,
                     file_size_bytes=size_bytes,
+                    duration_sec=duration_sec,
                 )
             )
             if rel_dir:
@@ -1061,12 +1105,15 @@ def export_folder_m3u(
                 continue
 
         duration = -1
-        try:
-            tags = read_embedded_tags(_safe_resolve_inside(base_resolved, track.rel_path))
-            if tags.duration_sec is not None:
-                duration = int(round(tags.duration_sec))
-        except Exception:  # noqa: BLE001
-            pass
+        if track.duration_sec is not None:
+            duration = int(round(track.duration_sec))
+        else:
+            try:
+                tags = read_embedded_tags(_safe_resolve_inside(base_resolved, track.rel_path))
+                if tags.duration_sec is not None:
+                    duration = int(round(tags.duration_sec))
+            except Exception:  # noqa: BLE001
+                pass
 
         artist_str = ", ".join(track.artists) if track.artists else "Unknown Artist"
         label = f"{artist_str} - {track.title or Path(track.filename).stem}"

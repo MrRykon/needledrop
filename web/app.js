@@ -4,6 +4,9 @@
  * lyrics preview, download history, audio mini-player, and pywebview bridge.
  */
 
+import { EQ_BANDS, EQ_PRESETS, StudioAudioEngine, VISUALIZER_PRESETS } from "./visualizer.js";
+import { MIX_PRESETS, STEM_META, StemMixerController } from "./stems.js";
+
 const FORMAT_LABELS = {
   flac: "FLAC · LOSSLESS",
   wav: "WAV · UNCOMPRESSED",
@@ -94,6 +97,7 @@ const DEMO_PAYLOAD = {
 
 // State
 const state = {
+  activeView: "downloader",
   isDemo: false,
   inputMode: "single",
   setupStep: 1,
@@ -129,6 +133,17 @@ const state = {
   editingRelPath: "",
   editingTags: null,
   activeInspectHistoryEntry: null,
+  sleepTimerId: null,
+  sleepEndsAt: 0,
+  sleepMinutes: 0,
+  sleepSavedVol: null,
+  stemsEngine: null,
+  stemsProjects: [],
+  stemsActiveProject: null,
+  stemsJobTimer: null,
+  stemsInstallTimer: null,
+  stemsSourceMode: "library",
+  stemsActivePreset: "all",
   settings: {
     default_format: "flac",
     bitrate: "auto",
@@ -159,12 +174,18 @@ const els = {
   navDownloader: document.getElementById("nav-downloader"),
   navHistory: document.getElementById("nav-history"),
   navFolders: document.getElementById("nav-folders"),
+  navPlayer: document.getElementById("nav-player"),
+  navStems: document.getElementById("nav-stems"),
   queueCount: document.getElementById("queue-count"),
   historyCount: document.getElementById("history-count"),
   foldersCount: document.getElementById("folders-count"),
+  playerCount: document.getElementById("player-count"),
+  stemsCount: document.getElementById("stems-count"),
   viewDownloader: document.getElementById("view-downloader"),
   viewHistory: document.getElementById("view-history"),
   viewFolders: document.getElementById("view-folders"),
+  viewPlayer: document.getElementById("view-player"),
+  viewStems: document.getElementById("view-stems"),
   historyManageFoldersBtn: document.getElementById("history-manage-folders-btn"),
 
   engineStatus: document.getElementById("engine-status"),
@@ -506,6 +527,14 @@ if (!("closedBy" in HTMLDialogElement.prototype)) {
   }
 }
 
+function debounce(fn, delayMs = 120) {
+  let timer = null;
+  return (...args) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), delayMs);
+  };
+}
+
 document.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === ",") {
     e.preventDefault();
@@ -519,6 +548,9 @@ document.addEventListener("keydown", (e) => {
   const anyDialogOpen = Boolean(document.querySelector("dialog[open]"));
   if (isTyping || anyDialogOpen || e.metaKey || e.ctrlKey || e.altKey) return;
 
+  const k = e.key.toLowerCase();
+  const playerActive = !els.miniPlayer.hidden || state.activeView === "player";
+
   if (e.key === "/") {
     e.preventDefault();
     switchView("downloader");
@@ -530,14 +562,23 @@ document.addEventListener("keydown", (e) => {
     switchView("history");
   } else if (e.key === "3") {
     switchView("folders");
+  } else if (e.key === "4") {
+    switchView("player");
+  } else if (e.key === "5") {
+    switchView("stems");
   } else if (e.key === "?") {
     e.preventDefault();
     els.shortcutsDialog.showModal();
-  } else if (e.key === " " && !els.miniPlayer.hidden) {
+  } else if (state.activeView === "player" && k === "f") {
+    e.preventDefault();
+    toggleVisualizerFullscreen();
+  } else if (state.activeView === "player" && k === "v") {
+    e.preventDefault();
+    cycleVisualizerPreset();
+  } else if (e.key === " " && playerActive) {
     e.preventDefault();
     toggleMiniPlayerPlay();
-  } else if (!els.miniPlayer.hidden) {
-    const k = e.key.toLowerCase();
+  } else if (playerActive) {
     if (k === "n") stepMiniPlayer(1);
     else if (k === "p") stepMiniPlayer(-1);
     else if (k === "m") els.mpMuteBtn.click();
@@ -548,25 +589,57 @@ document.addEventListener("keydown", (e) => {
 });
 
 /* -------------------------------------------------------------------------- */
-/* Workspace Views (Downloader / Library & History / Manage Folders)          */
+/* Workspace Views (Downloader / Library / Folders / Player / Stem Studio)    */
 /* -------------------------------------------------------------------------- */
 function switchView(name) {
+  state.activeView = name;
   const isDownloader = name === "downloader";
   const isHistory = name === "history";
   const isFolders = name === "folders";
+  const isPlayer = name === "player";
+  const isStems = name === "stems";
   els.viewDownloader.hidden = !isDownloader;
   els.viewHistory.hidden = !isHistory;
   els.viewFolders.hidden = !isFolders;
+  if (els.viewPlayer) els.viewPlayer.hidden = !isPlayer;
+  if (els.viewStems) els.viewStems.hidden = !isStems;
+
   els.navDownloader.classList.toggle("is-active", isDownloader);
   els.navHistory.classList.toggle("is-active", isHistory);
   els.navFolders.classList.toggle("is-active", isFolders);
+  els.navPlayer?.classList.toggle("is-active", isPlayer);
+  els.navStems?.classList.toggle("is-active", isStems);
+
+  // Hide docked mini-player when viewing the full Music Player deck
+  if (isPlayer) {
+    els.miniPlayer.hidden = true;
+    vizContentSkipped = false;
+    syncFullPlayerHUD();
+    loadFoldersLibrary();
+    requestAnimationFrame(() => {
+      studioEngine?.resize();
+      startPlayerVisualizerIfVisible();
+    });
+  } else {
+    stopPlayerVisualizer();
+    if (state.activePlayerEntry) {
+      els.miniPlayer.hidden = false;
+    }
+  }
+
+  if (!isStems && typeof stemMixer !== "undefined" && stemMixer.playing) {
+    stemMixer.pause();
+  }
   if (isHistory) renderHistory();
   if (isFolders) loadFoldersLibrary();
+  if (isStems) initStemStudioView();
 }
 
 els.navDownloader.addEventListener("click", () => switchView("downloader"));
 els.navHistory.addEventListener("click", () => switchView("history"));
 els.navFolders.addEventListener("click", () => switchView("folders"));
+els.navPlayer?.addEventListener("click", () => switchView("player"));
+els.navStems?.addEventListener("click", () => switchView("stems"));
 els.historyGoDownloaderBtn.addEventListener("click", () => switchView("downloader"));
 els.historyManageFoldersBtn?.addEventListener("click", () => switchView("folders"));
 
@@ -1498,17 +1571,26 @@ function parseLrc(text) {
 }
 
 function updateSyncedLyricDisplay(elapsedSec) {
-  if (!els.mpLyricsStrip || els.mpLyricsStrip.hidden) return;
-  if (!state.currentLyricsLines.length) {
-    els.mpLyricsLine.textContent = "No timestamped lyrics for this track";
-    return;
+  let active = "No timestamped lyrics for this track";
+  let activeIdx = -1;
+  if (state.currentLyricsLines.length) {
+    activeIdx = 0;
+    active = state.currentLyricsLines[0].text;
+    for (let i = 0; i < state.currentLyricsLines.length; i++) {
+      if (elapsedSec >= state.currentLyricsLines[i].time) {
+        active = state.currentLyricsLines[i].text;
+        activeIdx = i;
+      } else {
+        break;
+      }
+    }
   }
-  let active = state.currentLyricsLines[0].text;
-  for (const line of state.currentLyricsLines) {
-    if (elapsedSec >= line.time) active = line.text;
-    else break;
+  if (els.mpLyricsStrip && !els.mpLyricsStrip.hidden) {
+    els.mpLyricsLine.textContent = active;
   }
-  els.mpLyricsLine.textContent = active;
+  if (typeof updateFullPlayerLyrics === "function") {
+    updateFullPlayerLyrics(active, activeIdx);
+  }
 }
 
 function stopDemoPlayback() {
@@ -1518,6 +1600,12 @@ function stopDemoPlayback() {
   }
   state.demoPlaying = false;
   els.miniPlayer.classList.remove("is-playing");
+  if (typeof studioEngine !== "undefined" && studioEngine) {
+    studioEngine.setPlaying(false);
+  }
+  if (typeof syncFullPlayerPlayState === "function") {
+    syncFullPlayerPlayState(false);
+  }
 }
 
 function startDemoPlayback() {
@@ -1525,6 +1613,14 @@ function startDemoPlayback() {
   state.demoPlaying = true;
   els.miniPlayer.classList.add("is-playing");
   els.mpPlayBtn.textContent = "Pause";
+  if (typeof studioEngine !== "undefined" && studioEngine) {
+    studioEngine.setDemoMode(true);
+    studioEngine.setPlaying(true);
+    startPlayerVisualizerIfVisible();
+  }
+  if (typeof syncFullPlayerPlayState === "function") {
+    syncFullPlayerPlayState(true);
+  }
   state.demoPlaybackTimer = setInterval(() => {
     state.demoElapsedSec += 0.5;
     if (state.demoElapsedSec >= state.demoDurationSec) {
@@ -1535,6 +1631,9 @@ function startDemoPlayback() {
     syncSliderVisual(els.mpSeek);
     els.mpTime.textContent = formatDuration(state.demoElapsedSec);
     els.mpDuration.textContent = formatDuration(state.demoDurationSec);
+    if (typeof syncFullPlayerTime === "function") {
+      syncFullPlayerTime(state.demoElapsedSec, state.demoDurationSec);
+    }
     updateSyncedLyricDisplay(state.demoElapsedSec);
   }, 500);
 }
@@ -1542,11 +1641,13 @@ function startDemoPlayback() {
 async function fetchLyricsForMiniPlayer(entry) {
   if (entry.demo) {
     state.currentLyricsLines = parseLrc(DEMO_LYRICS);
+    if (typeof renderFullPlayerLyricsList === "function") renderFullPlayerLyricsList();
     updateSyncedLyricDisplay(state.demoElapsedSec);
     return;
   }
   state.currentLyricsLines = [];
-  els.mpLyricsLine.textContent = "Looking up synced lyrics…";
+  if (els.mpLyricsLine) els.mpLyricsLine.textContent = "Looking up synced lyrics…";
+  if (typeof renderFullPlayerLyricsList === "function") renderFullPlayerLyricsList("Looking up synced lyrics…");
   try {
     const res = await fetch("/api/lyrics", {
       method: "POST",
@@ -1555,9 +1656,11 @@ async function fetchLyricsForMiniPlayer(entry) {
     });
     const data = await res.json();
     state.currentLyricsLines = data.synced ? parseLrc(data.lyrics) : [];
+    if (typeof renderFullPlayerLyricsList === "function") renderFullPlayerLyricsList();
     updateSyncedLyricDisplay(els.mpAudio.currentTime || 0);
   } catch {
     state.currentLyricsLines = [];
+    if (typeof renderFullPlayerLyricsList === "function") renderFullPlayerLyricsList();
     updateSyncedLyricDisplay(0);
   }
 }
@@ -1565,14 +1668,14 @@ async function fetchLyricsForMiniPlayer(entry) {
 const SPEED_STEPS = [1, 1.25, 1.5, 0.75];
 
 function updateMiniPlayerQueueBadge() {
-  if (!els.mpQueuePos) return;
   const total = state.playerQueue.length;
-  if (total > 0 && state.playerIndex >= 0) {
-    els.mpQueuePos.textContent = `${state.playerIndex + 1} / ${total}`;
-    els.mpQueuePos.hidden = false;
-  } else {
-    els.mpQueuePos.hidden = true;
+  const show = total > 0 && state.playerIndex >= 0;
+  const label = show ? `${state.playerIndex + 1} / ${total}` : "";
+  if (els.mpQueuePos) {
+    if (show) els.mpQueuePos.textContent = label;
+    els.mpQueuePos.hidden = !show;
   }
+  if (typeof syncFullPlayerHUD === "function") syncFullPlayerHUD();
 }
 
 function toggleMiniPlayerShuffle() {
@@ -1580,6 +1683,7 @@ function toggleMiniPlayerShuffle() {
   if (els.mpShuffleBtn) {
     els.mpShuffleBtn.setAttribute("aria-pressed", String(state.playerShuffle));
   }
+  if (typeof syncFullPlayerHUD === "function") syncFullPlayerHUD();
   showToast(state.playerShuffle ? "Shuffle on" : "Shuffle off");
 }
 
@@ -1593,6 +1697,7 @@ function cycleMiniPlayerRepeat() {
     els.mpRepeatBtn.setAttribute("aria-pressed", String(next !== "off"));
     els.mpRepeatBtn.setAttribute("aria-label", `Repeat: ${labels[next]}`);
   }
+  if (typeof syncFullPlayerHUD === "function") syncFullPlayerHUD();
   showToast(`Repeat: ${labels[next]}`);
 }
 
@@ -1605,6 +1710,7 @@ function cycleMiniPlayerSpeed() {
     els.mpSpeedBtn.textContent = `${next}×`;
     els.mpSpeedBtn.setAttribute("aria-label", `Playback speed ${next}x`);
   }
+  if (typeof syncFullPlayerHUD === "function") syncFullPlayerHUD();
   showToast(`Playback speed: ${next}×`);
 }
 
@@ -1635,6 +1741,8 @@ function stepMiniPlayer(delta, fromEnded = false) {
     if (fromEnded && state.playerRepeat === "off" && candidate >= queue.length) {
       els.mpPlayBtn.textContent = "Play";
       els.miniPlayer.classList.remove("is-playing");
+      if (typeof syncFullPlayerPlayState === "function") syncFullPlayerPlayState(false);
+      if (typeof studioEngine !== "undefined" && studioEngine) studioEngine.setPlaying(false);
       return;
     }
     nextIdx = (candidate + queue.length) % queue.length;
@@ -1643,6 +1751,9 @@ function stepMiniPlayer(delta, fromEnded = false) {
 }
 
 function openMiniPlayer(entry, queue = null) {
+  if (typeof stemMixer !== "undefined" && stemMixer.playing) {
+    stemMixer.pause();
+  }
   stopDemoPlayback();
   els.mpAudio.pause();
   state.activePlayerEntry = entry;
@@ -1658,7 +1769,9 @@ function openMiniPlayer(entry, queue = null) {
   if (state.playerIndex < 0) state.playerIndex = 0;
   updateMiniPlayerQueueBadge();
 
-  els.miniPlayer.hidden = false;
+  if (state.activeView !== "player") {
+    els.miniPlayer.hidden = false;
+  }
   els.mpCover.onerror = () => {
     els.mpCover.onerror = null;
     els.mpCover.src = "/assets/demo-cover.jpg";
@@ -1678,6 +1791,7 @@ function openMiniPlayer(entry, queue = null) {
     els.mpAudio.removeAttribute("src");
     fetchLyricsForMiniPlayer(entry);
     startDemoPlayback();
+    if (typeof syncFullPlayerHUD === "function") syncFullPlayerHUD();
     showToast("Demo preview — playing simulated audio progress & synced lyrics.");
     return;
   }
@@ -1686,9 +1800,16 @@ function openMiniPlayer(entry, queue = null) {
   els.mpAudio.src = entry.audio_url || `/api/history/${encodeURIComponent(entry.id)}/audio`;
   els.mpAudio.volume = Number(els.mpVolume.value) / 100;
   els.mpAudio.playbackRate = state.playerSpeed;
+  if (typeof studioEngine !== "undefined" && studioEngine) {
+    studioEngine.setDemoMode(false);
+    studioEngine.setPlaying(true);
+    startPlayerVisualizerIfVisible();
+  }
   els.mpAudio.play().catch(() => {});
   els.mpPlayBtn.textContent = "Pause";
   els.miniPlayer.classList.add("is-playing");
+  if (typeof syncFullPlayerHUD === "function") syncFullPlayerHUD();
+  if (typeof syncFullPlayerPlayState === "function") syncFullPlayerPlayState(true);
   fetchLyricsForMiniPlayer(entry);
 }
 
@@ -1706,14 +1827,22 @@ function toggleMiniPlayerPlay() {
   }
   if (!els.mpAudio.src) return;
   if (els.mpAudio.paused) {
+    if (typeof stemMixer !== "undefined" && stemMixer.playing) stemMixer.pause();
+    if (typeof studioEngine !== "undefined" && studioEngine) {
+      studioEngine.setPlaying(true);
+      startPlayerVisualizerIfVisible();
+    }
     els.mpAudio.playbackRate = state.playerSpeed;
     els.mpAudio.play().catch(() => {});
     els.mpPlayBtn.textContent = "Pause";
     els.miniPlayer.classList.add("is-playing");
+    if (typeof syncFullPlayerPlayState === "function") syncFullPlayerPlayState(true);
   } else {
     els.mpAudio.pause();
     els.mpPlayBtn.textContent = "Play";
     els.miniPlayer.classList.remove("is-playing");
+    if (typeof studioEngine !== "undefined" && studioEngine) studioEngine.setPlaying(false);
+    if (typeof syncFullPlayerPlayState === "function") syncFullPlayerPlayState(false);
   }
 }
 
@@ -1730,6 +1859,9 @@ els.mpAudio.addEventListener("timeupdate", () => {
   syncSliderVisual(els.mpSeek);
   els.mpTime.textContent = formatDuration(els.mpAudio.currentTime);
   els.mpDuration.textContent = formatDuration(els.mpAudio.duration);
+  if (typeof syncFullPlayerTime === "function") {
+    syncFullPlayerTime(els.mpAudio.currentTime, els.mpAudio.duration);
+  }
   updateSyncedLyricDisplay(els.mpAudio.currentTime);
 });
 
@@ -1743,6 +1875,7 @@ els.mpSeek.addEventListener("input", () => {
   if (entry?.demo) {
     state.demoElapsedSec = (Number(els.mpSeek.value) / 100) * state.demoDurationSec;
     els.mpTime.textContent = formatDuration(state.demoElapsedSec);
+    if (typeof syncFullPlayerTime === "function") syncFullPlayerTime(state.demoElapsedSec, state.demoDurationSec);
     updateSyncedLyricDisplay(state.demoElapsedSec);
     return;
   }
@@ -1771,6 +1904,7 @@ els.mpVolume.addEventListener("input", () => {
   const vol = Number(els.mpVolume.value) / 100;
   els.mpAudio.muted = vol === 0;
   els.mpAudio.volume = vol;
+  if (typeof syncFullPlayerVolume === "function") syncFullPlayerVolume(els.mpVolume.value, els.mpAudio.muted);
   try {
     localStorage.setItem("nd-volume", els.mpVolume.value);
   } catch {
@@ -1782,6 +1916,7 @@ els.mpMuteBtn.addEventListener("click", () => {
   els.mpAudio.muted = !els.mpAudio.muted;
   els.mpMuteBtn.setAttribute("aria-pressed", String(els.mpAudio.muted));
   els.mpMuteBtn.style.opacity = els.mpAudio.muted ? "0.45" : "1";
+  if (typeof syncFullPlayerVolume === "function") syncFullPlayerVolume(els.mpVolume.value, els.mpAudio.muted);
 });
 
 els.mpLyricsBtn.addEventListener("click", () => {
@@ -1798,7 +1933,9 @@ els.mpLyricsBtn.addEventListener("click", () => {
 els.mpCloseBtn.addEventListener("click", () => {
   stopDemoPlayback();
   els.mpAudio.pause();
+  state.activePlayerEntry = null;
   els.miniPlayer.hidden = true;
+  if (typeof syncFullPlayerHUD === "function") syncFullPlayerHUD();
 });
 
 /* -------------------------------------------------------------------------- */
@@ -2845,6 +2982,13 @@ async function loadFoldersLibrary() {
 
     renderFoldersSidebar();
     renderFolderTracks();
+    const totalTracks = (state.folderLib.tracks || []).length;
+    if (els.playerCount) {
+      els.playerCount.textContent = String(totalTracks);
+      els.playerCount.hidden = totalTracks === 0;
+    }
+    if (typeof renderMusicPlayerLibrary === "function") renderMusicPlayerLibrary();
+    if (typeof populateStemsTrackSelect === "function") populateStemsTrackSelect();
   } catch (err) {
     showToast(`Could not load music folders: ${err.message || "server unavailable"}`);
   }
@@ -2955,8 +3099,12 @@ function updateFoldersBulkBar(visibleTracks) {
 function folderTrackToPlayerEntry(track) {
   return {
     id: `folder-${track.rel_path}`,
+    rel_path: track.rel_path,
     title: track.title || track.filename,
     artists: track.artists?.length ? track.artists : ["Unknown Artist"],
+    album: track.album || "",
+    genre: track.genre || "",
+    duration_sec: track.duration_sec || null,
     format: track.format || "flac",
     audio_url: `/api/folders/audio?path=${encodeURIComponent(track.rel_path)}`,
     cover_url: `/api/folders/cover?path=${encodeURIComponent(track.rel_path)}`,
@@ -2995,6 +3143,7 @@ function renderFolderTracks() {
   folderEls.empty.hidden = tracks.length > 0;
 
   const folderQueue = tracks.map(folderTrackToPlayerEntry);
+  const frag = document.createDocumentFragment();
 
   tracks.forEach((track, idx) => {
     const li = document.createElement("li");
@@ -3047,6 +3196,13 @@ function renderFolderTracks() {
       openMiniPlayer(folderQueue[idx], folderQueue);
     });
 
+    const stemsBtn = document.createElement("button");
+    stemsBtn.type = "button";
+    stemsBtn.className = "btn btn-ghost btn-sm";
+    stemsBtn.textContent = "Stems";
+    stemsBtn.title = "Open this track in Stem Studio";
+    stemsBtn.addEventListener("click", () => openStemStudioForTrack(track.rel_path));
+
     const tagsBtn = document.createElement("button");
     tagsBtn.type = "button";
     tagsBtn.className = "btn btn-ghost btn-sm";
@@ -3065,10 +3221,11 @@ function renderFolderTracks() {
       folderEls.targetSelect.focus();
     });
 
-    actions.append(playBtn, tagsBtn, copyBtn);
+    actions.append(playBtn, stemsBtn, tagsBtn, copyBtn);
     li.append(cb, info, actions);
-    folderEls.tracksList.append(li);
+    frag.append(li);
   });
+  folderEls.tracksList.append(frag);
 }
 
 async function transferSelectedTracks(action) {
@@ -3377,7 +3534,7 @@ folderEls.openRootBtn.addEventListener("click", () => {
   if (bridge?.open_folder && target) bridge.open_folder(target);
   else showToast(`Music library folder: ${target || "~/Music/NeedleDrop"}`);
 });
-folderEls.search.addEventListener("input", renderFolderTracks);
+folderEls.search.addEventListener("input", debounce(renderFolderTracks, 120));
 folderEls.genreFilter.addEventListener("change", renderFolderTracks);
 folderEls.artistFilter.addEventListener("change", renderFolderTracks);
 folderEls.selectAll.addEventListener("change", () => {
@@ -3875,6 +4032,1031 @@ if (!("closedBy" in HTMLDialogElement.prototype)) {
       if (pressedOutside && isOutside(e, dialog)) dialog.close();
     });
   });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Music Player, 2000s Light-Show Visualizer, 5-Band EQ & Sleep Timer         */
+/* -------------------------------------------------------------------------- */
+const pvEls = {
+  stage: document.getElementById("player-viz-stage"),
+  canvas: document.getElementById("player-visualizer"),
+  presetBtns: [...document.querySelectorAll("[data-viz-preset]")],
+  autoCycleBtn: document.getElementById("pv-autocycle-btn"),
+  fullscreenBtn: document.getElementById("pv-fullscreen-btn"),
+  demoBtn: document.getElementById("pv-demo-btn"),
+  refreshBtn: document.getElementById("pv-refresh-btn"),
+  cover: document.getElementById("pv-cover"),
+  title: document.getElementById("pv-title"),
+  format: document.getElementById("pv-format"),
+  artist: document.getElementById("pv-artist"),
+  lyricOverlay: document.getElementById("pv-lyric-overlay"),
+  splitBtn: document.getElementById("pv-split-btn"),
+  time: document.getElementById("pv-time"),
+  seek: document.getElementById("pv-seek"),
+  duration: document.getElementById("pv-duration"),
+  shuffleBtn: document.getElementById("pv-shuffle-btn"),
+  prevBtn: document.getElementById("pv-prev-btn"),
+  playBtn: document.getElementById("pv-play-btn"),
+  nextBtn: document.getElementById("pv-next-btn"),
+  repeatBtn: document.getElementById("pv-repeat-btn"),
+  speedBtn: document.getElementById("pv-speed-btn"),
+  queuePos: document.getElementById("pv-queue-pos"),
+  muteBtn: document.getElementById("pv-mute-btn"),
+  volume: document.getElementById("pv-volume"),
+  analytics: document.getElementById("pv-analytics"),
+  playAllBtn: document.getElementById("pv-play-all-btn"),
+  search: document.getElementById("pv-search"),
+  folderFilter: document.getElementById("pv-folder-filter"),
+  empty: document.getElementById("pv-empty"),
+  tracksList: document.getElementById("pv-tracks-list"),
+  eqPresetBtns: [...document.querySelectorAll("[data-eq-preset]")],
+  eqSliders: [...document.querySelectorAll("[data-eq-index]")],
+  sleepBtns: [...document.querySelectorAll("[data-sleep-min]")],
+  sleepCountdown: document.getElementById("pv-sleep-countdown"),
+  lyricsBox: document.getElementById("pv-lyrics-box"),
+};
+
+const studioEngine = pvEls.canvas ? new StudioAudioEngine(els.mpAudio, pvEls.canvas) : null;
+let vizContentSkipped = false;
+let lastActiveLyricIdx = -2;
+
+function updateVizPresetButtons(presetId) {
+  pvEls.presetBtns.forEach((btn) => {
+    const active = btn.dataset.vizPreset === presetId;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+}
+
+if (studioEngine) {
+  studioEngine.onPresetChange = (presetId) => updateVizPresetButtons(presetId);
+}
+
+function startPlayerVisualizerIfVisible() {
+  if (!studioEngine) return;
+  if (state.activeView !== "player" || document.hidden || vizContentSkipped) return;
+  studioEngine.start();
+}
+
+function stopPlayerVisualizer() {
+  studioEngine?.stop();
+}
+
+function cycleVisualizerPreset() {
+  if (!studioEngine) return;
+  const next = studioEngine.cyclePreset();
+  showToast(`Visualizer: ${next.label}`);
+}
+
+function toggleVisualizerFullscreen() {
+  if (!studioEngine || !pvEls.stage) return;
+  studioEngine.toggleFullscreen(pvEls.stage);
+}
+
+if (pvEls.stage) {
+  // Pause canvas loop automatically when browser skips rendering off-screen stage
+  pvEls.stage.addEventListener("contentvisibilityautostatechange", (event) => {
+    vizContentSkipped = Boolean(event.skipped);
+    if (event.skipped) stopPlayerVisualizer();
+    else startPlayerVisualizerIfVisible();
+  });
+
+  if (!("contentVisibility" in document.documentElement.style) && typeof IntersectionObserver !== "undefined") {
+    const vizObserver = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          vizContentSkipped = !entry.isIntersecting;
+          if (entry.isIntersecting) startPlayerVisualizerIfVisible();
+          else stopPlayerVisualizer();
+        });
+      },
+      { rootMargin: "160px" }
+    );
+    vizObserver.observe(pvEls.stage);
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopPlayerVisualizer();
+  else startPlayerVisualizerIfVisible();
+});
+
+function syncFullPlayerPlayState(playing) {
+  if (pvEls.playBtn) pvEls.playBtn.textContent = playing ? "Pause" : "Play";
+  if (pvEls.tracksList) {
+    const activeId = state.currentPlayerEntryId;
+    pvEls.tracksList.querySelectorAll(".pv-track-row").forEach((row) => {
+      row.classList.toggle("is-playing", Boolean(activeId && row.dataset.entryId === activeId));
+    });
+  }
+}
+
+function syncFullPlayerTime(curSec, durSec) {
+  if (!pvEls.seek || !pvEls.time || !pvEls.duration) return;
+  const pct = durSec > 0 ? Math.min(100, (curSec / durSec) * 100) : 0;
+  pvEls.seek.value = String(pct);
+  syncSliderVisual(pvEls.seek);
+  pvEls.time.textContent = formatDuration(curSec);
+  pvEls.duration.textContent = formatDuration(durSec);
+}
+
+function syncFullPlayerVolume(val, muted) {
+  if (pvEls.volume) {
+    pvEls.volume.value = String(val);
+    syncSliderVisual(pvEls.volume);
+  }
+  if (pvEls.muteBtn) {
+    pvEls.muteBtn.setAttribute("aria-pressed", String(Boolean(muted)));
+    pvEls.muteBtn.textContent = muted ? "Muted" : "Vol";
+  }
+}
+
+function syncFullPlayerHUD() {
+  if (!pvEls.title) return;
+  const entry = getActivePlayerEntry();
+  if (!entry) {
+    pvEls.cover.src = "/assets/demo-cover.jpg";
+    pvEls.title.textContent = "Select a track to play";
+    pvEls.artist.textContent = "Your installed library appears below";
+    pvEls.format.textContent = "READY";
+    pvEls.splitBtn.disabled = true;
+    pvEls.lyricOverlay.hidden = true;
+    syncFullPlayerTime(0, 0);
+    syncFullPlayerPlayState(false);
+  } else {
+    pvEls.cover.onerror = () => {
+      pvEls.cover.onerror = null;
+      pvEls.cover.src = "/assets/demo-cover.jpg";
+    };
+    pvEls.cover.src = entry.cover_url || "/assets/demo-cover.jpg";
+    pvEls.title.textContent = entry.title;
+    pvEls.artist.textContent = entry.artists?.join(", ") || "Unknown Artist";
+    pvEls.format.textContent = (entry.format || "flac").toUpperCase();
+    pvEls.splitBtn.disabled = !entry.rel_path;
+    const playing = entry.demo ? state.demoPlaying : !els.mpAudio.paused;
+    syncFullPlayerPlayState(playing);
+    if (entry.demo) syncFullPlayerTime(state.demoElapsedSec, state.demoDurationSec);
+    else syncFullPlayerTime(els.mpAudio.currentTime || 0, els.mpAudio.duration || 0);
+  }
+
+  const labels = { off: "Off", all: "All", one: "One" };
+  if (pvEls.shuffleBtn) pvEls.shuffleBtn.setAttribute("aria-pressed", String(state.playerShuffle));
+  if (pvEls.repeatBtn) {
+    pvEls.repeatBtn.textContent = `Repeat: ${labels[state.playerRepeat]}`;
+    pvEls.repeatBtn.setAttribute("aria-pressed", String(state.playerRepeat !== "off"));
+  }
+  if (pvEls.speedBtn) pvEls.speedBtn.textContent = `${state.playerSpeed}×`;
+  if (pvEls.queuePos) {
+    const total = state.playerQueue.length;
+    const show = total > 0 && state.playerIndex >= 0;
+    pvEls.queuePos.hidden = !show;
+    if (show) pvEls.queuePos.textContent = `${state.playerIndex + 1} / ${total}`;
+  }
+  syncFullPlayerVolume(els.mpVolume.value, els.mpAudio.muted);
+}
+
+function renderFullPlayerLyricsList(message = "") {
+  if (!pvEls.lyricsBox) return;
+  lastActiveLyricIdx = -2;
+  pvEls.lyricsBox.innerHTML = "";
+  if (message) {
+    const p = document.createElement("p");
+    p.className = "panel-note";
+    p.textContent = message;
+    pvEls.lyricsBox.append(p);
+    return;
+  }
+  if (!state.currentLyricsLines.length) {
+    const p = document.createElement("p");
+    p.className = "panel-note";
+    p.textContent = "No timestamped lyrics found for this track.";
+    pvEls.lyricsBox.append(p);
+    if (pvEls.lyricOverlay) pvEls.lyricOverlay.hidden = true;
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  state.currentLyricsLines.forEach((line, idx) => {
+    const div = document.createElement("div");
+    div.className = "pv-lyric-line";
+    div.dataset.lyricIdx = String(idx);
+    div.textContent = line.text;
+    frag.append(div);
+  });
+  pvEls.lyricsBox.append(frag);
+}
+
+function updateFullPlayerLyrics(activeText, activeIdx) {
+  if (pvEls.lyricOverlay) {
+    if (activeIdx >= 0 && activeText) {
+      pvEls.lyricOverlay.textContent = activeText;
+      pvEls.lyricOverlay.hidden = false;
+    } else {
+      pvEls.lyricOverlay.hidden = true;
+    }
+  }
+  if (!pvEls.lyricsBox || activeIdx === lastActiveLyricIdx) return;
+  lastActiveLyricIdx = activeIdx;
+  pvEls.lyricsBox.querySelectorAll(".pv-lyric-line").forEach((node) => {
+    const isAct = Number(node.dataset.lyricIdx) === activeIdx;
+    node.classList.toggle("is-active", isAct);
+    if (isAct && state.activeView === "player") {
+      node.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  });
+}
+
+function renderMusicPlayerLibrary() {
+  if (!pvEls.tracksList) return;
+  const lib = state.folderLib;
+  const allTracks = lib?.tracks || [];
+
+  if (pvEls.folderFilter) {
+    const prev = pvEls.folderFilter.value || "__all__";
+    pvEls.folderFilter.innerHTML = "";
+    const allOpt = document.createElement("option");
+    allOpt.value = "__all__";
+    allOpt.textContent = "All Folders";
+    pvEls.folderFilter.append(allOpt);
+    (lib?.folders || []).forEach((f) => {
+      const opt = document.createElement("option");
+      opt.value = f.relative_path;
+      opt.textContent = f.relative_path;
+      pvEls.folderFilter.append(opt);
+    });
+    pvEls.folderFilter.value = [...pvEls.folderFilter.options].some((o) => o.value === prev)
+      ? prev
+      : "__all__";
+  }
+
+  const q = (pvEls.search?.value || "").trim().toLowerCase();
+  const folder = pvEls.folderFilter?.value || "__all__";
+  const filtered = allTracks.filter((t) => {
+    if (folder !== "__all__" && t.folder !== folder) return false;
+    if (q) {
+      const hay = [t.title, t.album, t.genre, t.filename, ...(t.artists || [])].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const totalSec = filtered.reduce((acc, t) => acc + (Number(t.duration_sec) || 0), 0);
+  if (pvEls.analytics) {
+    pvEls.analytics.textContent = `${filtered.length} track${filtered.length === 1 ? "" : "s"}${
+      totalSec > 0 ? ` · ${formatDuration(totalSec)} total` : ""
+    }`;
+  }
+  if (pvEls.playAllBtn) pvEls.playAllBtn.disabled = filtered.length === 0;
+  if (pvEls.empty) pvEls.empty.hidden = filtered.length > 0;
+
+  const queue = filtered.map(folderTrackToPlayerEntry);
+  pvEls.tracksList.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  filtered.forEach((track, idx) => {
+    const entry = queue[idx];
+    const li = document.createElement("li");
+    li.className = `pv-track-row${state.currentPlayerEntryId === entry.id ? " is-playing" : ""}`;
+    li.dataset.entryId = entry.id;
+
+    const img = document.createElement("img");
+    img.className = "pv-track-thumb";
+    img.width = 38;
+    img.height = 38;
+    img.loading = "lazy";
+    img.alt = "";
+    img.onerror = () => {
+      img.onerror = null;
+      img.src = "/assets/demo-cover.jpg";
+    };
+    img.src = entry.cover_url;
+
+    const info = document.createElement("div");
+    info.className = "pv-track-info";
+    const tEl = document.createElement("span");
+    tEl.className = "pv-track-title";
+    tEl.textContent = entry.title;
+    const sEl = document.createElement("span");
+    sEl.className = "pv-track-sub";
+    const dur = track.duration_sec ? ` · ${formatDuration(track.duration_sec)}` : "";
+    sEl.textContent = `${entry.artists.join(", ")}${track.album ? ` · ${track.album}` : ""} · ${(entry.format || "").toUpperCase()}${dur}`;
+    info.append(tEl, sEl);
+
+    const acts = document.createElement("div");
+    acts.className = "pv-track-actions";
+    const playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "btn btn-secondary btn-sm";
+    playBtn.textContent = "Play";
+    playBtn.addEventListener("click", () => {
+      openMiniPlayer(entry, queue);
+      startPlayerVisualizerIfVisible();
+    });
+    const stemsBtn = document.createElement("button");
+    stemsBtn.type = "button";
+    stemsBtn.className = "btn btn-ghost btn-sm";
+    stemsBtn.textContent = "Stems";
+    stemsBtn.title = "Open in Stem Studio";
+    stemsBtn.addEventListener("click", () => openStemStudioForTrack(track.rel_path));
+    acts.append(playBtn, stemsBtn);
+
+    li.append(img, info, acts);
+    frag.append(li);
+  });
+  pvEls.tracksList.append(frag);
+}
+
+// Visualizer & Transport Listeners
+pvEls.presetBtns.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    studioEngine?.setPreset(btn.dataset.vizPreset);
+    startPlayerVisualizerIfVisible();
+  });
+});
+
+pvEls.autoCycleBtn?.addEventListener("click", () => {
+  const next = pvEls.autoCycleBtn.getAttribute("aria-pressed") !== "true";
+  pvEls.autoCycleBtn.setAttribute("aria-pressed", String(next));
+  studioEngine?.setAutoCycle(next);
+  showToast(next ? "Visualizer Auto-Cycle enabled (14s)" : "Auto-Cycle off");
+});
+
+pvEls.fullscreenBtn?.addEventListener("click", toggleVisualizerFullscreen);
+pvEls.refreshBtn?.addEventListener("click", loadFoldersLibrary);
+pvEls.demoBtn?.addEventListener("click", () => {
+  const demoTrack = {
+    id: "demo-viz-01",
+    title: DEMO_PAYLOAD.tracks[0].title,
+    artists: DEMO_PAYLOAD.tracks[0].artists,
+    format: "flac",
+    cover_url: "/assets/demo-cover.jpg",
+    demo: true,
+  };
+  openMiniPlayer(demoTrack, [demoTrack]);
+  startPlayerVisualizerIfVisible();
+});
+pvEls.splitBtn?.addEventListener("click", () => {
+  const entry = getActivePlayerEntry();
+  if (entry?.rel_path) openStemStudioForTrack(entry.rel_path);
+});
+pvEls.playAllBtn?.addEventListener("click", () => {
+  const firstBtn = pvEls.tracksList?.querySelector(".pv-track-actions .btn-secondary");
+  if (firstBtn) firstBtn.click();
+});
+pvEls.shuffleBtn?.addEventListener("click", toggleMiniPlayerShuffle);
+pvEls.prevBtn?.addEventListener("click", () => stepMiniPlayer(-1));
+pvEls.playBtn?.addEventListener("click", () => {
+  if (!getActivePlayerEntry()) {
+    pvEls.demoBtn?.click();
+    return;
+  }
+  toggleMiniPlayerPlay();
+});
+pvEls.nextBtn?.addEventListener("click", () => stepMiniPlayer(1));
+pvEls.repeatBtn?.addEventListener("click", cycleMiniPlayerRepeat);
+pvEls.speedBtn?.addEventListener("click", cycleMiniPlayerSpeed);
+pvEls.muteBtn?.addEventListener("click", () => els.mpMuteBtn.click());
+pvEls.seek?.addEventListener("input", () => {
+  els.mpSeek.value = pvEls.seek.value;
+  els.mpSeek.dispatchEvent(new Event("input"));
+});
+pvEls.volume?.addEventListener("input", () => {
+  els.mpVolume.value = pvEls.volume.value;
+  els.mpVolume.dispatchEvent(new Event("input"));
+});
+pvEls.search?.addEventListener("input", debounce(renderMusicPlayerLibrary, 120));
+pvEls.folderFilter?.addEventListener("change", renderMusicPlayerLibrary);
+
+// 5-Band Graphic Equalizer + Persistence
+function applyEqBandUI(idx, val) {
+  const slider = pvEls.eqSliders.find((s) => Number(s.dataset.eqIndex) === idx);
+  const label = document.getElementById(`eq-val-${idx}`);
+  const num = Number(val) || 0;
+  if (slider) {
+    slider.value = String(num);
+    syncSliderVisual(slider);
+  }
+  if (label) label.textContent = `${num > 0 ? "+" : ""}${num.toFixed(1)} dB`;
+  studioEngine?.setEqBand(idx, num);
+}
+
+function saveEqGains() {
+  try {
+    const gains = pvEls.eqSliders.map((s) => Number(s.value) || 0);
+    localStorage.setItem("nd-eq-gains", JSON.stringify(gains));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function applyEqPreset(presetKey, announce = true) {
+  const preset = EQ_PRESETS[presetKey];
+  if (!preset) return;
+  preset.gains.forEach((g, idx) => applyEqBandUI(idx, g));
+  pvEls.eqPresetBtns.forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.eqPreset === presetKey));
+  });
+  saveEqGains();
+  if (announce) showToast(`EQ Preset: ${preset.label}`);
+}
+
+pvEls.eqSliders.forEach((slider) => {
+  const idx = Number(slider.dataset.eqIndex);
+  syncSliderVisual(slider);
+  slider.addEventListener("input", () => {
+    applyEqBandUI(idx, slider.value);
+    pvEls.eqPresetBtns.forEach((b) => b.setAttribute("aria-pressed", "false"));
+    saveEqGains();
+  });
+});
+pvEls.eqPresetBtns.forEach((btn) => {
+  btn.addEventListener("click", () => applyEqPreset(btn.dataset.eqPreset));
+});
+
+try {
+  const savedEq = JSON.parse(localStorage.getItem("nd-eq-gains") || "null");
+  if (Array.isArray(savedEq) && savedEq.length === EQ_BANDS.length) {
+    savedEq.forEach((g, idx) => applyEqBandUI(idx, g));
+    pvEls.eqPresetBtns.forEach((b) => b.setAttribute("aria-pressed", "false"));
+  }
+} catch {
+  // Ignore invalid stored EQ
+}
+
+// Sleep Timer with smooth 5-second fade-out
+function clearSleepTimer() {
+  if (state.sleepTimerId) {
+    clearInterval(state.sleepTimerId);
+    state.sleepTimerId = null;
+  }
+  state.sleepMinutes = 0;
+  state.sleepEndsAt = 0;
+  if (state.sleepSavedVol !== null) {
+    els.mpAudio.volume = state.sleepSavedVol;
+    state.sleepSavedVol = null;
+  }
+  if (pvEls.sleepCountdown) pvEls.sleepCountdown.textContent = "Off";
+  pvEls.sleepBtns.forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.sleepMin) === 0)));
+}
+
+function setSleepTimer(minutes) {
+  clearSleepTimer();
+  const min = Number(minutes) || 0;
+  if (min <= 0) {
+    showToast("Sleep timer off");
+    return;
+  }
+  state.sleepMinutes = min;
+  state.sleepEndsAt = Date.now() + min * 60 * 1000;
+  state.sleepSavedVol = Number(els.mpVolume.value) / 100;
+  pvEls.sleepBtns.forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.sleepMin) === min)));
+  const tick = () => {
+    const remMs = state.sleepEndsAt - Date.now();
+    if (remMs <= 0) {
+      stopDemoPlayback();
+      els.mpAudio.pause();
+      els.mpPlayBtn.textContent = "Play";
+      clearSleepTimer();
+      showToast("Sleep timer paused playback.");
+      return;
+    }
+    const remSec = Math.ceil(remMs / 1000);
+    if (pvEls.sleepCountdown) pvEls.sleepCountdown.textContent = formatDuration(remSec);
+    if (remMs <= 5000 && state.sleepSavedVol !== null) {
+      els.mpAudio.volume = Math.max(0, state.sleepSavedVol * (remMs / 5000));
+    }
+  };
+  tick();
+  state.sleepTimerId = setInterval(tick, 500);
+  showToast(`Sleep timer set for ${min} min`);
+}
+
+pvEls.sleepBtns.forEach((btn) => {
+  btn.addEventListener("click", () => setSleepTimer(btn.dataset.sleepMin));
+});
+syncSliderVisual(pvEls.seek);
+syncSliderVisual(pvEls.volume);
+
+/* -------------------------------------------------------------------------- */
+/* Stem Studio DAW Mixer (inspired by danielravina/stemkit)                   */
+/* -------------------------------------------------------------------------- */
+const stemEls = {
+  engineBadge: document.getElementById("stems-engine-badge"),
+  installBtn: document.getElementById("stems-install-ai-btn"),
+  engineNote: document.getElementById("stems-engine-note"),
+  srcLibBtn: document.getElementById("stems-src-lib-btn"),
+  srcUrlBtn: document.getElementById("stems-src-url-btn"),
+  libField: document.getElementById("stems-lib-field"),
+  urlField: document.getElementById("stems-url-field"),
+  form: document.getElementById("stems-form"),
+  trackSelect: document.getElementById("stems-track-select"),
+  urlInput: document.getElementById("stems-url-input"),
+  countSelect: document.getElementById("stems-count-select"),
+  engineSelect: document.getElementById("stems-engine-select"),
+  formatSelect: document.getElementById("stems-format-select"),
+  separateBtn: document.getElementById("stems-separate-btn"),
+  progressCard: document.getElementById("stems-progress-card"),
+  progressLabel: document.getElementById("stems-progress-label"),
+  progressPct: document.getElementById("stems-progress-pct"),
+  progressFill: document.getElementById("stems-progress-fill"),
+  mixerCard: document.getElementById("stems-mixer-card"),
+  mixerTitle: document.getElementById("stems-mixer-title"),
+  mixerMeta: document.getElementById("stems-mixer-meta"),
+  presetBtns: [...document.querySelectorAll("[data-stem-preset]")],
+  playBtn: document.getElementById("stems-play-btn"),
+  stopBtn: document.getElementById("stems-stop-btn"),
+  time: document.getElementById("stems-time"),
+  seek: document.getElementById("stems-seek"),
+  duration: document.getElementById("stems-duration"),
+  lanes: document.getElementById("stems-lanes"),
+  exportFormat: document.getElementById("stems-export-format"),
+  exportBtn: document.getElementById("stems-export-btn"),
+  exportResult: document.getElementById("stems-export-result"),
+  refreshBtn: document.getElementById("stems-refresh-btn"),
+  projectsEmpty: document.getElementById("stems-projects-empty"),
+  projectsList: document.getElementById("stems-projects-list"),
+};
+
+const stemMixer = new StemMixerController({
+  onStateChange: () => syncStemMixerUI(),
+  onTimeUpdate: (cur, dur) => {
+    if (!stemEls.seek || !stemEls.time || !stemEls.duration) return;
+    stemEls.time.textContent = formatDuration(cur);
+    stemEls.duration.textContent = formatDuration(dur);
+    stemEls.seek.value = String(dur > 0 ? Math.min(100, (cur / dur) * 100) : 0);
+    syncSliderVisual(stemEls.seek);
+  },
+});
+
+function populateStemsTrackSelect() {
+  if (!stemEls.trackSelect) return;
+  const tracks = state.folderLib?.tracks || [];
+  const prev = stemEls.trackSelect.value;
+  stemEls.trackSelect.innerHTML = "";
+  if (!tracks.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "No library tracks found — paste a URL or download music";
+    stemEls.trackSelect.append(opt);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  tracks.forEach((t) => {
+    const opt = document.createElement("option");
+    opt.value = t.rel_path;
+    const artist = (t.artists || []).join(", ");
+    opt.textContent = `${artist ? `${artist} — ` : ""}${t.title || t.filename} [${(t.format || "").toUpperCase()}]`;
+    frag.append(opt);
+  });
+  stemEls.trackSelect.append(frag);
+  if (prev && [...stemEls.trackSelect.options].some((o) => o.value === prev)) {
+    stemEls.trackSelect.value = prev;
+  }
+}
+
+function setStemsSourceMode(mode) {
+  state.stemsSourceMode = mode;
+  const isLib = mode === "library";
+  stemEls.srcLibBtn?.classList.toggle("is-active", isLib);
+  stemEls.srcUrlBtn?.classList.toggle("is-active", !isLib);
+  stemEls.srcLibBtn?.setAttribute("aria-selected", String(isLib));
+  stemEls.srcUrlBtn?.setAttribute("aria-selected", String(!isLib));
+  if (stemEls.libField) stemEls.libField.hidden = !isLib;
+  if (stemEls.urlField) stemEls.urlField.hidden = isLib;
+}
+
+stemEls.srcLibBtn?.addEventListener("click", () => setStemsSourceMode("library"));
+stemEls.srcUrlBtn?.addEventListener("click", () => setStemsSourceMode("url"));
+
+async function loadStemsEngine() {
+  if (!stemEls.engineBadge) return;
+  try {
+    const res = await fetch("/api/stems/engine");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    state.stemsEngine = data;
+    if (data.ai_engine_installed) {
+      stemEls.engineBadge.textContent = `AI Demucs Ready (${data.accelerator.toUpperCase()})`;
+      stemEls.engineBadge.classList.add("badge-accent");
+      if (stemEls.installBtn) {
+        stemEls.installBtn.textContent = "AI Engine Installed";
+        stemEls.installBtn.disabled = true;
+      }
+    } else if (data.install_status === "installing") {
+      stemEls.engineBadge.textContent = "Installing AI (~2 GB)…";
+      stemEls.engineBadge.classList.remove("badge-accent");
+      if (stemEls.installBtn) {
+        stemEls.installBtn.textContent = "Installing…";
+        stemEls.installBtn.disabled = true;
+      }
+      if (stemEls.engineNote && data.install_message) {
+        stemEls.engineNote.textContent = data.install_message;
+      }
+      if (!state.stemsInstallTimer) {
+        state.stemsInstallTimer = setInterval(loadStemsEngine, 2000);
+      }
+    } else {
+      stemEls.engineBadge.textContent = data.fast_dsp_available
+        ? "Fast DSP Ready (FFmpeg)"
+        : "FFmpeg Missing";
+      stemEls.engineBadge.classList.remove("badge-accent");
+      if (stemEls.installBtn) {
+        stemEls.installBtn.textContent = `Install AI Engine (~${data.ai_engine_download_gb || 2} GB)`;
+        stemEls.installBtn.disabled = false;
+      }
+      if (state.stemsInstallTimer) {
+        clearInterval(state.stemsInstallTimer);
+        state.stemsInstallTimer = null;
+      }
+    }
+    if (data.ai_engine_installed && state.stemsInstallTimer) {
+      clearInterval(state.stemsInstallTimer);
+      state.stemsInstallTimer = null;
+    }
+  } catch {
+    stemEls.engineBadge.textContent = "Preview mode";
+  }
+}
+
+stemEls.installBtn?.addEventListener("click", async () => {
+  if (!window.confirm("Download and install the optional PyTorch + Demucs AI stem engine (~2 GB one-time download into a private folder)?")) {
+    return;
+  }
+  try {
+    stemEls.installBtn.disabled = true;
+    const res = await fetch("/api/stems/engine/install", { method: "POST" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    showToast("Started Demucs AI engine install (~2 GB).");
+    await loadStemsEngine();
+  } catch (err) {
+    stemEls.installBtn.disabled = false;
+    showToast(`Could not start AI install: ${err.message}`);
+  }
+});
+
+async function loadStemsProjects() {
+  if (!stemEls.projectsList) return;
+  try {
+    const res = await fetch("/api/stems/projects");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const list = await res.json();
+    state.stemsProjects = list;
+    if (els.stemsCount) {
+      els.stemsCount.textContent = String(list.length);
+      els.stemsCount.hidden = list.length === 0;
+    }
+    renderStemsProjects();
+  } catch {
+    // Ignore preview errors
+  }
+}
+
+function renderStemsProjects() {
+  if (!stemEls.projectsList) return;
+  const list = state.stemsProjects || [];
+  stemEls.projectsList.innerHTML = "";
+  if (stemEls.projectsEmpty) stemEls.projectsEmpty.hidden = list.length > 0;
+  const frag = document.createDocumentFragment();
+  list.forEach((proj) => {
+    const li = document.createElement("li");
+    li.className = "stems-project-row";
+
+    const meta = document.createElement("div");
+    meta.className = "stems-project-meta";
+    const t = document.createElement("strong");
+    t.textContent = `${proj.artist ? `${proj.artist} — ` : ""}${proj.title}`;
+    const s = document.createElement("span");
+    s.className = "mono-meta";
+    s.textContent = `${proj.stem_count} stems · ${proj.output_format.toUpperCase()} · ${proj.engine_used}`;
+    meta.append(t, s);
+
+    const acts = document.createElement("div");
+    acts.className = "stems-project-actions";
+    const loadBtn = document.createElement("button");
+    loadBtn.type = "button";
+    loadBtn.className = "btn btn-secondary btn-sm";
+    loadBtn.textContent = "Load in Mixer";
+    loadBtn.addEventListener("click", () => loadProjectIntoMixer(proj));
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-ghost btn-sm btn-danger-outline";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", async () => {
+      if (!window.confirm(`Delete stem project "${proj.title}"?`)) return;
+      try {
+        const res = await fetch(`/api/stems/projects/${encodeURIComponent(proj.id)}`, { method: "DELETE" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (state.stemsActiveProject?.id === proj.id) {
+          stemMixer.stop();
+          state.stemsActiveProject = null;
+          if (stemEls.mixerCard) stemEls.mixerCard.hidden = true;
+        }
+        await loadStemsProjects();
+        showToast("Stem project deleted.");
+      } catch (err) {
+        showToast(`Could not delete project: ${err.message}`);
+      }
+    });
+    acts.append(loadBtn, delBtn);
+    li.append(meta, acts);
+    frag.append(li);
+  });
+  stemEls.projectsList.append(frag);
+}
+
+async function loadProjectIntoMixer(proj) {
+  if (!stemEls.mixerCard) return;
+  state.stemsActiveProject = proj;
+  state.stemsActivePreset = "all";
+  stemEls.mixerCard.hidden = false;
+  stemEls.mixerTitle.textContent = `${proj.artist ? `${proj.artist} — ` : ""}${proj.title}`;
+  stemEls.mixerMeta.textContent = `Loading ${proj.stems.length} synchronized stems (${proj.engine_used})…`;
+  stemEls.exportResult.textContent = "";
+  renderStemLanes(proj);
+  try {
+    await stemMixer.loadProject(
+      proj,
+      (relPath) => `/api/stems/audio?path=${encodeURIComponent(relPath)}`,
+      (done, total) => {
+        stemEls.mixerMeta.textContent = `Decoding stem ${done}/${total}…`;
+      }
+    );
+    stemEls.mixerMeta.textContent = `${proj.stems.length} stems · ${proj.output_format.toUpperCase()} · ${proj.engine_used}`;
+    syncStemMixerUI();
+  } catch (err) {
+    stemEls.mixerMeta.textContent = `Could not decode stems: ${err.message}`;
+  }
+}
+
+function renderStemLanes(proj) {
+  if (!stemEls.lanes || !proj) return;
+  stemEls.lanes.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  proj.stems.forEach((stem) => {
+    const meta = STEM_META[stem.name] || { label: stem.label, color: "#06b6d4", soft: "rgba(6,182,212,0.14)" };
+    const lane = document.createElement("div");
+    lane.className = "stem-lane";
+    lane.dataset.stemName = stem.name;
+    lane.style.setProperty("--stem-color", meta.color);
+
+    const labelBox = document.createElement("div");
+    labelBox.className = "stem-lane-label";
+    const strong = document.createElement("strong");
+    strong.textContent = meta.label || stem.label;
+    const sub = document.createElement("span");
+    sub.className = "mono-meta";
+    sub.textContent = formatBytes(stem.file_size_bytes);
+    labelBox.append(strong, sub);
+
+    const btns = document.createElement("div");
+    btns.className = "stem-lane-btns";
+    const muteBtn = document.createElement("button");
+    muteBtn.type = "button";
+    muteBtn.className = "stem-toggle-btn";
+    muteBtn.dataset.role = "mute";
+    muteBtn.textContent = "M";
+    muteBtn.title = `Mute ${meta.label}`;
+    muteBtn.setAttribute("aria-pressed", "false");
+    muteBtn.addEventListener("click", () => {
+      state.stemsActivePreset = "";
+      stemMixer.toggleMute(stem.name);
+    });
+    const soloBtn = document.createElement("button");
+    soloBtn.type = "button";
+    soloBtn.className = "stem-toggle-btn";
+    soloBtn.dataset.role = "solo";
+    soloBtn.textContent = "S";
+    soloBtn.title = `Solo ${meta.label}`;
+    soloBtn.setAttribute("aria-pressed", "false");
+    soloBtn.addEventListener("click", () => {
+      state.stemsActivePreset = "";
+      stemMixer.toggleSolo(stem.name);
+    });
+    btns.append(muteBtn, soloBtn);
+
+    const fader = document.createElement("input");
+    fader.type = "range";
+    fader.className = "studio-slider stem-fader";
+    fader.min = "0";
+    fader.max = "150";
+    fader.value = "100";
+    fader.dataset.role = "fader";
+    fader.setAttribute("aria-label", `${meta.label} volume`);
+    syncSliderVisual(fader);
+
+    const pct = document.createElement("span");
+    pct.className = "mono-meta";
+    pct.dataset.role = "pct";
+    pct.textContent = "100%";
+
+    fader.addEventListener("input", () => {
+      syncSliderVisual(fader);
+      pct.textContent = `${fader.value}%`;
+      stemMixer.setGain(stem.name, Number(fader.value) / 100);
+    });
+
+    const saveLink = document.createElement("a");
+    saveLink.className = "btn btn-ghost btn-sm";
+    saveLink.href = `/api/stems/audio?path=${encodeURIComponent(stem.rel_path)}`;
+    saveLink.download = `${proj.title} - ${stem.label}.${proj.output_format}`;
+    saveLink.textContent = "Save";
+
+    lane.append(labelBox, btns, fader, pct, saveLink);
+    frag.append(lane);
+  });
+  stemEls.lanes.append(frag);
+}
+
+function syncStemMixerUI() {
+  if (stemEls.playBtn) stemEls.playBtn.textContent = stemMixer.playing ? "Pause Mix" : "Play Mix";
+  stemEls.presetBtns.forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.stemPreset === state.stemsActivePreset));
+  });
+  if (!stemEls.lanes) return;
+  stemEls.lanes.querySelectorAll(".stem-lane").forEach((lane) => {
+    const name = lane.dataset.stemName;
+    const t = stemMixer.tracks.get(name);
+    if (!t) return;
+    const eff = stemMixer.getEffectiveGain(t);
+    lane.classList.toggle("is-muted", eff <= 0.001);
+    const muteBtn = lane.querySelector('[data-role="mute"]');
+    const soloBtn = lane.querySelector('[data-role="solo"]');
+    const fader = lane.querySelector('[data-role="fader"]');
+    const pct = lane.querySelector('[data-role="pct"]');
+    if (muteBtn) {
+      muteBtn.classList.toggle("is-mute-on", t.muted);
+      muteBtn.setAttribute("aria-pressed", String(t.muted));
+    }
+    if (soloBtn) {
+      soloBtn.classList.toggle("is-solo-on", t.solo);
+      soloBtn.setAttribute("aria-pressed", String(t.solo));
+    }
+    if (fader && document.activeElement !== fader) {
+      fader.value = String(Math.round(t.gain * 100));
+      syncSliderVisual(fader);
+    }
+    if (pct) pct.textContent = `${Math.round(t.gain * 100)}%`;
+  });
+}
+
+stemEls.presetBtns.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const key = btn.dataset.stemPreset;
+    if (!MIX_PRESETS[key]) return;
+    state.stemsActivePreset = key;
+    stemMixer.applyPreset(key);
+  });
+});
+
+stemEls.playBtn?.addEventListener("click", () => {
+  if (stemMixer.playing) {
+    stemMixer.pause();
+  } else {
+    stopDemoPlayback();
+    els.mpAudio.pause();
+    stemMixer.play();
+  }
+});
+stemEls.stopBtn?.addEventListener("click", () => stemMixer.stop());
+stemEls.seek?.addEventListener("input", () => {
+  syncSliderVisual(stemEls.seek);
+  const target = (Number(stemEls.seek.value) / 100) * stemMixer.duration;
+  stemMixer.seek(target);
+});
+syncSliderVisual(stemEls.seek);
+
+stemEls.exportBtn?.addEventListener("click", async () => {
+  const proj = state.stemsActiveProject;
+  if (!proj) return;
+  const presetLabel = MIX_PRESETS[state.stemsActivePreset]?.label || "Custom Mix";
+  const fmt = stemEls.exportFormat?.value || "wav";
+  stemEls.exportBtn.disabled = true;
+  stemEls.exportResult.textContent = "Rendering mix via FFmpeg…";
+  try {
+    const res = await fetch("/api/stems/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        project_id: proj.id,
+        gains: stemMixer.getEffectiveGains(),
+        preset_name: presetLabel,
+        output_format: fmt,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    stemEls.exportResult.innerHTML = "";
+    const link = document.createElement("a");
+    link.href = `/api/stems/audio?path=${encodeURIComponent(data.rel_path)}`;
+    link.download = data.filename;
+    link.textContent = `Saved ${data.filename} (${formatBytes(data.file_size_bytes)}) — Download`;
+    stemEls.exportResult.append(link);
+    showToast(`Exported ${data.filename}`);
+  } catch (err) {
+    stemEls.exportResult.textContent = `Export failed: ${err.message}`;
+  } finally {
+    stemEls.exportBtn.disabled = false;
+  }
+});
+
+stemEls.form?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const payload = {
+    engine: stemEls.engineSelect?.value || "auto",
+    stem_count: Number(stemEls.countSelect?.value || 4),
+    output_format: stemEls.formatSelect?.value || "wav",
+  };
+  if (state.stemsSourceMode === "library") {
+    const rel = stemEls.trackSelect?.value || "";
+    if (!rel) {
+      showToast("Select a library track or switch to YouTube / Spotify URL.");
+      return;
+    }
+    payload.rel_path = rel;
+  } else {
+    const url = (stemEls.urlInput?.value || "").trim();
+    if (!url) {
+      showToast("Paste a YouTube or Spotify URL.");
+      return;
+    }
+    payload.url = url;
+  }
+
+  stemEls.separateBtn.disabled = true;
+  stemEls.progressCard.hidden = false;
+  stemEls.progressLabel.textContent = "Queueing separation…";
+  stemEls.progressPct.textContent = "5%";
+  stemEls.progressFill.style.width = "5%";
+
+  try {
+    const res = await fetch("/api/stems/separate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const job = await res.json();
+    if (!res.ok) throw new Error(job.detail || `HTTP ${res.status}`);
+    if (state.stemsJobTimer) clearInterval(state.stemsJobTimer);
+
+    const poll = async () => {
+      try {
+        const jr = await fetch(`/api/stems/jobs/${encodeURIComponent(job.job_id)}`);
+        if (!jr.ok) return;
+        const status = await jr.json();
+        stemEls.progressLabel.textContent = status.stage_label || status.status;
+        stemEls.progressPct.textContent = `${status.progress}%`;
+        stemEls.progressFill.style.width = `${status.progress}%`;
+        if (status.status === "completed") {
+          clearInterval(state.stemsJobTimer);
+          state.stemsJobTimer = null;
+          stemEls.separateBtn.disabled = false;
+          await loadStemsProjects();
+          if (status.project) {
+            await loadProjectIntoMixer(status.project);
+          }
+          showToast("Stems ready in mixer!");
+        } else if (status.status === "error") {
+          clearInterval(state.stemsJobTimer);
+          state.stemsJobTimer = null;
+          stemEls.separateBtn.disabled = false;
+          stemEls.progressLabel.textContent = status.error || "Separation failed";
+          showToast(`Stem separation failed: ${status.error || "error"}`);
+        }
+      } catch {
+        // Keep polling briefly
+      }
+    };
+    state.stemsJobTimer = setInterval(poll, 850);
+    await poll();
+  } catch (err) {
+    stemEls.separateBtn.disabled = false;
+    stemEls.progressLabel.textContent = err.message || "Could not start separation";
+    showToast(`Stem separation error: ${err.message}`);
+  }
+});
+
+stemEls.refreshBtn?.addEventListener("click", () => {
+  loadStemsProjects();
+  loadStemsEngine();
+});
+
+function initStemStudioView() {
+  loadStemsEngine();
+  loadStemsProjects();
+  if (!state.folderLib) loadFoldersLibrary();
+  else populateStemsTrackSelect();
+}
+
+function openStemStudioForTrack(relPath) {
+  setStemsSourceMode("library");
+  switchView("stems");
+  if (stemEls.trackSelect && relPath) {
+    const ensure = () => {
+      if ([...stemEls.trackSelect.options].some((o) => o.value === relPath)) {
+        stemEls.trackSelect.value = relPath;
+      }
+    };
+    ensure();
+    setTimeout(ensure, 300);
+  }
 }
 
 bootstrap();

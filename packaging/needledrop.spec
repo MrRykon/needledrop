@@ -22,6 +22,7 @@ hiddenimports = [
     "needledrop.server",
     "needledrop.downloader",
     "needledrop.library",
+    "needledrop.stems",
     "needledrop.models",
     "needledrop.desktop",
     "clr",
@@ -154,7 +155,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleDisplayName": "NeedleDrop",
             "CFBundleName": "NeedleDrop",
-            "CFBundleShortVersionString": "0.4.0",
+            "CFBundleShortVersionString": "0.5.0",
             "NSHighResolutionCapable": True,
         },
     )

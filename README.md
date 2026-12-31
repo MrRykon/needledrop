@@ -37,7 +37,7 @@ No Python install. No terminal commands. No hunting down FFmpeg. **Everything is
 | **Linux (x64)** | [NeedleDrop-Linux-x64.tar.gz](https://github.com/MrRykon/needledrop/releases/latest/download/NeedleDrop-Linux-x64.tar.gz) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, `.desktop` entry & `install.sh` |
 | **SHA-256 Checksums** | [SHA256SUMS.txt](https://github.com/MrRykon/needledrop/releases/latest/download/SHA256SUMS.txt) | Official build checksums + GitHub Build Provenance Attestation |
 
-> [Browse all releases & release notes](https://github.com/MrRykon/needledrop/releases/latest) · Push a version tag (`git tag v0.4.0 && git push origin v0.4.0`) or trigger the **Release Desktop App** GitHub Action to build, smoke-test, attest, and publish all installers automatically in CI.
+> [Browse all releases & release notes](https://github.com/MrRykon/needledrop/releases/latest) · Push a version tag (`git tag v0.5.0 && git push origin v0.5.0`) or trigger the **Release Desktop App** GitHub Action to build, smoke-test, attest, and publish all installers automatically in CI.
 
 ---
 
@@ -108,15 +108,21 @@ No Python install. No terminal commands. No hunting down FFmpeg. **Everything is
 ## Features
 
 - **Real Desktop App Window** — Built on `pywebview` with native OS folder picker, file manager reveal, **Open Folder** on finished downloads, custom vinyl-and-vermilion icon, and zero console window.
+- **Music Player & 2000s Light-Show Visualizer** — Dedicated **Music Player** tab (`4`) that reads your installed music library and drives 4 classic audio-reactive color/light presets (**Alchemy**, **Battery**, **Bars & Peaks**, and **Ambience**) with **Auto-Cycle**, **Fullscreen** (`F`), preset cycling (`V`), **Live Synced Lyrics** overlay, and instant **Demo Light Show**.
+- **5-Band Real-Time Graphic Equalizer & Sleep Timer** — Native Web Audio `BiquadFilterNode` EQ (`60 Hz`, `230 Hz`, `910 Hz`, `3.6 kHz`, `14 kHz`) with 6 persisted presets (**Flat**, **Bass Boost**, **Vocal**, **Electronic**, **Acoustic**, **Late Night**), plus a **Sleep Timer** (`Off`, `15m`, `30m`, `60m`) with smooth 5-second linear fade-out.
+- **Stem Studio (Karaoke, Acapella & Multi-Stem Export)** — Dedicated **Stem Studio** tab (`5`) inspired by [`danielravina/stemkit`](https://github.com/danielravina/stemkit) (MIT). Split any installed library track or YouTube/Spotify URL into **4 or 6 stems** (`Vocals`, `Drums`, `Bass`, `Guitar`, `Piano`, `Other`) with sample-synchronized DAW playback (Mute, Solo, per-stem faders, **All / Karaoke / Acapella / Drums + Bass** presets) and **WAV / FLAC / MP3** mix export.
+  - **Instant Fast DSP (Zero Extra Download):** Uses bundled FFmpeg spectral/mid-side separation immediately for quick Karaoke & practice.
+  - **Optional AI Studio Demucs (~2 GB one-time download):** Click **Install AI Engine (~2 GB)** inside Stem Studio to install PyTorch & Demucs (`htdemucs` / `htdemucs_6s`) into a private managed environment with automatic CUDA / MPS / CPU detection.
+- **Performance Maintenance & Optimizations** — Bounded thread-safe library tag scan cache (`_TAG_SCAN_CACHE`, keyed by path, `mtime_ns`, and file size), cached durations in `.m3u8` export, offscreen canvas loop pausing (`content-visibility: auto` + `IntersectionObserver` fallback + tab visibility guard), debounced library search, and `DocumentFragment` batch list rendering.
 - **Pause, Resume, Pause All, ETA & Retry Failed Queue** — Pause and resume active single or album downloads mid-flight (both live jobs and Demo Mode), view live ETA on multi-track batches, pause/resume everything with one click, and retry only failed tracks from partial album batches.
 - **Optimized High-Quality Downloads** — Configurable parallel album workers (1–6 tracks, default `3`), bounded in-memory cover-art caching, concurrent cover/lyrics prefetching, `yt-dlp` multi-fragment downloads, quality-prioritized audio selectors (`320 kbps` MP3, `192 kbps` OPUS, `256 kbps` M4A/AAC, fast lossless FLAC level 5), and automatic `yt-dlp` fallback.
 - **Automatic Album & Playlist Folders** — Defaults to `Artist / Album` organization (grouping collaborations under `album_artist`), plus an editable inline **Save in album/playlist folder** bar directly inside the Inspector.
 - **Zero-Setup Bundled Prerequisites** — Ships with `imageio-ffmpeg` (plus automatic system FFmpeg detection), `spotDL`, `yt-dlp`, `Mutagen`, `syncedlyrics`, `pykakasi`, `ytmusicapi`, `certifi`, and `SpotipyFree`.
 - **Multi-Provider Adapter Architecture & Playlist Conversion** — Decoupled adapters for Spotify, Apple Music, Amazon Music (including `.amz` descriptors), YouTube, YT Music, SoundCloud, Bandcamp, Qobuz, Tidal, and Deezer, plus cross-platform `.m3u` / `.json` / `.txt` playlist conversion via ISRC and `rapidfuzz` matching.
 - **MusicBrainz Picard-Compatible Metadata & In-Place Tag Editor** — Edit embedded tags (`Title`, `Artists`, `Album`, `Album Artist`, `Year`, `Track #`, `Genre`, `Label`, `ISRC`, and cover art) directly on any library file with MusicBrainz WS/2 enrichment across FLAC, MP3, WAV, M4A, ALAC, AAC, and OPUS.
-- **Manage Folders, Format Converter, Smart Playlists & Duplicate Scanner** — Choose your active music folder, rename folders, delete empty folders, export `.m3u8` playlists, bulk-convert selected tracks between FLAC / MP3 / OPUS / M4A / ALAC / WAV via bundled FFmpeg (preserving tags, art, and lyrics + optional EBU R128), move or duplicate songs across custom folders with auto-rules, and scan/clean duplicate audio files.
+- **Manage Folders, Format Converter, Smart Playlists & Duplicate Scanner** — Choose your active music folder, rename folders, delete empty folders, export `.m3u8` playlists, bulk-convert selected tracks between FLAC / MP3 / OPUS / M4A / ALAC / WAV via bundled FFmpeg (preserving tags, art, and lyrics + optional EBU R128), move or duplicate songs across custom folders with auto-rules, jump directly to **Split Stems**, and scan/clean duplicate audio files.
 - **Maintenance & Temporary Cache Cleaner** — Inspect and clear temporary download bundles and scratch transcode files directly from **Settings → Temporary Cache** without touching your music library, settings, or Deno engine.
-- **Upgraded Studio Mini-Player, Library & History** — Play any folder as a queue with embedded cover art, **Shuffle**, **Repeat** (`Off` / `All` / `One`), **Playback Speed** (`0.75×`–`1.5×`), synced lyrics strip, keyboard shortcuts (`N`/`P`/`S`/`R`/`M`/`L`/`Space`), stats, filters, sorting, and one-click Mutagen header inspection.
+- **Upgraded Studio Mini-Player, Library & History** — Play any folder as a queue with embedded cover art, **Shuffle**, **Repeat** (`Off` / `All` / `One`), **Playback Speed** (`0.75×`–`1.5×`), synced lyrics strip, keyboard shortcuts (`1`–`5`/`N`/`P`/`S`/`R`/`M`/`L`/`F`/`V`/`Space`), stats, filters, sorting, and one-click Mutagen header inspection.
 - **Adaptive Light & Dark Studio Themes + Keyboard Shortcuts** — Honors OS color preference automatically with a 3-state override (`System` / `Light` / `Dark`), `?` shortcuts overlay, and `Ctrl/Cmd + ,` Settings shortcut.
 - **Hardened Privacy-First Security** — Loopback-only CORS, SSRF-guarded cover art fetches with a 10 MB cap, `no-referrer` policy, `0600` credential storage, secret-redacted JSON logs, safe subprocess execution without `shell=True`, zero telemetry, and no DRM bypass logic.
 
@@ -289,7 +295,7 @@ python -m needledrop --open
 ### Run Tests (100% Offline in CI)
 
 ```bash
-uv run pytest -v -m "not live" --record-mode=none --block-network --allowed-hosts=127.0.0.1 tests/test_needledrop.py tests/test_providers_architecture.py tests/test_picard_and_security.py tests/test_library_folders.py tests/utils/test_deno.py
+uv run pytest -v -m "not live" --record-mode=none --block-network --allowed-hosts=127.0.0.1 tests/test_needledrop.py tests/test_providers_architecture.py tests/test_picard_and_security.py tests/test_library_folders.py tests/test_stems.py tests/utils/test_deno.py
 ```
 
 ### Upstream `spotdl` CLI
@@ -306,13 +312,14 @@ spotdl download https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT --format f
 
 ```text
 needledrop/
-├── needledrop/                 # Backend, library, providers, metadata, pipeline, config, desktop & API
+├── needledrop/                 # Backend, library, stems, providers, metadata, pipeline, config, desktop & API
 │   ├── __main__.py             # Unified CLI (serve, inspect, download, tag, convert-playlist, providers, config)
 │   ├── desktop.py              # Native pywebview app, Windows AppUserModelID, BMP icon, log & --smoke-test
 │   ├── downloader.py           # Pause/resume, parallel high-quality downloader, cover cache, tagger & cache cleaner
-│   ├── library.py              # Manage Folders scanner, move/duplicate playlists, auto-rules, dup scanner & safe delete
-│   ├── models.py               # Pydantic v2 schemas (JobStage, FolderRule, DuplicateGroup, CacheMaintenanceResponse, ...)
-│   ├── server.py               # FastAPI REST/SSE API (loopback CORS, /api/jobs, /api/folders, /api/maintenance, ...)
+│   ├── library.py              # Manage Folders scanner (bounded tag cache), move/duplicate playlists, rules & dup scan
+│   ├── stems.py                # Stem Studio engine (bundled FFmpeg Fast DSP + optional ~2 GB Demucs AI) & mix export
+│   ├── models.py               # Pydantic v2 schemas (JobStage, FolderRule, StemProject, StemJobStatus, ...)
+│   ├── server.py               # FastAPI REST/SSE API (loopback CORS, /api/jobs, /api/folders, /api/stems, ...)
 │   ├── config/                 # XDG paths, ConfigStore, SecretsStore (0600) & JSON logging
 │   ├── metadata/               # MusicBrainz WS/2 enricher & Picard launcher (clean MIT code)
 │   ├── providers/              # Decoupled adapters (spotify, apple_music, amazon_music, multi_provider)
@@ -320,7 +327,9 @@ needledrop/
 ├── docs/
 │   ├── assets/                 # Hero banner, icon, splash, setup, light/dark UI, Manage Folders, settings & library
 │   └── migration-plan.md       # Phased PR roadmap & architecture diagram
-├── web/                        # Studio UI (pause/resume queue, folder bar, duplicate scanner, cache cleaner & mini-player)
+├── web/                        # Studio UI (Music Player, 2000s visualizers, EQ, Stem Studio, Folders & mini-player)
+│   ├── visualizer.js           # Web Audio 5-band EQ + Alchemy, Battery, Bars & Peaks, and Ambience visualizers
+│   └── stems.js                # Sample-synchronized multi-stem DAW mixer (Mute, Solo, Karaoke/Acapella presets)
 ├── packaging/
 │   ├── generate_brand_assets.py # 4x AA icon, BMP ICO & installer bitmap generator
 │   ├── icons/                  # needledrop.png & 7-size BMP-encoded needledrop.ico
@@ -337,7 +346,8 @@ needledrop/
     ├── test_needledrop.py
     ├── test_providers_architecture.py
     ├── test_picard_and_security.py
-    └── test_library_folders.py
+    ├── test_library_folders.py
+    └── test_stems.py
 ```
 
 ---
@@ -345,6 +355,8 @@ needledrop/
 ## Credits & Upstream
 
 NeedleDrop is built directly on **[spotDL/spotify-downloader](https://github.com/spotdl/spotify-downloader)** (MIT License), alongside [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Mutagen](https://github.com/quodlibet/mutagen), [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg), [FFmpeg](https://ffmpeg.org/), [FastAPI](https://fastapi.tiangolo.com/), [platformdirs](https://github.com/tox-dev/platformdirs), [rapidfuzz](https://github.com/rapidfuzz/RapidFuzz), and [pywebview](https://pywebview.flowrl.com/).
+
+Stem Studio separation workflow and Karaoke / Acapella DAW mixer design inspired by **[danielravina/stemkit](https://github.com/danielravina/stemkit)** (MIT License).
 
 Metadata enrichment and cross-container tag mapping follow the public [MusicBrainz Picard](https://picard.musicbrainz.org) (`metabrainz/picard`, tag mapping specification only) and [Cover Art Archive](https://coverartarchive.org/) specifications.
 

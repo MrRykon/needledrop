@@ -700,3 +700,64 @@ def test_rename_delete_empty_and_export_m3u8(
     assert del_empty.json()["deleted"] is True
     assert not empty_dir.exists()
 
+
+def test_tag_scan_cache_and_duration_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from needledrop.library import _TAG_SCAN_CACHE, _TAG_SCAN_CACHE_LOCK, scan_library
+    from needledrop.models import UpdateFileTagsRequest
+    from needledrop.library import update_library_track_tags
+
+    lib = tmp_path / "cache_lib"
+    rules_file = tmp_path / "rules.json"
+    wav_path = _create_tagged_wav(
+        lib / "Artist" / "Cached Song.wav",
+        title="Original",
+        artists=["Artist"],
+        album="Album",
+        genre="Synth",
+    )
+
+    with _TAG_SCAN_CACHE_LOCK:
+        _TAG_SCAN_CACHE.clear()
+
+    calls = 0
+    real_read = __import__("needledrop.downloader", fromlist=["read_embedded_tags"]).read_embedded_tags
+
+    def _counting_read(path: Path):
+        nonlocal calls
+        calls += 1
+        return real_read(path)
+
+    monkeypatch.setattr("needledrop.library.read_embedded_tags", _counting_read)
+
+    first = scan_library(lib, rules_file)
+    assert calls == 1
+    assert len(first.tracks) == 1
+    assert first.tracks[0].title == "Original"
+    assert first.tracks[0].duration_sec is not None and first.tracks[0].duration_sec > 0
+
+    second = scan_library(lib, rules_file)
+    assert calls == 1  # Cache hit avoids re-reading Mutagen tags
+    assert second.tracks[0].title == "Original"
+
+    # Mutate file tags so mtime/size changes -> cache invalidates automatically
+    time.sleep(0.02)
+    update_library_track_tags(
+        lib,
+        UpdateFileTagsRequest(
+            rel_path="Artist/Cached Song.wav",
+            title="Updated Title",
+            artists=["Artist"],
+            album="Album",
+            genre="Ambient",
+        ),
+    )
+    calls = 0
+    third = scan_library(lib, rules_file)
+    assert calls == 1
+    assert third.tracks[0].title == "Updated Title"
+
+

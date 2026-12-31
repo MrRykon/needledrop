@@ -73,12 +73,19 @@ from needledrop.models import (
     OrganizeLibraryRequest,
     ProviderCapabilities,
     RenameFolderRequest,
+    StemEngineStatus,
+    StemExportRequest,
+    StemExportResponse,
+    StemJobStatus,
+    StemProject,
+    StemSeparateRequest,
     TrackMetadata,
     TransferTracksRequest,
     UpdateFileTagsRequest,
     UserSettings,
 )
 from needledrop.providers.registry import create_default_registry
+from needledrop.stems import StemManager
 
 ROOT_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 WEB_DIR = ROOT_DIR / "web"
@@ -127,6 +134,7 @@ download_manager = DownloadManager(
     if _current_settings.download_dir
     else default_library_dir()
 )
+stem_manager = StemManager()
 
 
 def _detect_spotdl_version() -> str:
@@ -623,6 +631,91 @@ async def maintenance_clean_cache_endpoint() -> CacheMaintenanceResponse:
     """Clean temporary download bundles and scratch files without touching user music or settings."""
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, clean_temporary_cache)
+
+
+@app.get("/api/stems/engine", response_model=StemEngineStatus)
+async def stems_engine_status_endpoint() -> StemEngineStatus:
+    """Return Stem Studio engine status (Fast DSP vs optional ~2 GB Demucs AI engine)."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, stem_manager.get_engine_status)
+
+
+@app.post("/api/stems/engine/install", response_model=StemEngineStatus)
+async def stems_engine_install_endpoint() -> StemEngineStatus:
+    """Start background installation of the optional ~2 GB PyTorch/Demucs AI engine."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, stem_manager.start_engine_install)
+
+
+@app.get("/api/stems/projects", response_model=list[StemProject])
+async def stems_list_projects_endpoint() -> list[StemProject]:
+    """List saved Stem Studio projects inside <library>/Stems/."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, stem_manager.list_projects, download_manager.base_dir)
+
+
+@app.delete("/api/stems/projects/{project_id}")
+async def stems_delete_project_endpoint(project_id: str) -> dict[str, bool]:
+    """Delete a saved Stem Studio project folder safely inside <library>/Stems/."""
+    loop = asyncio.get_running_loop()
+    removed = await loop.run_in_executor(
+        None, stem_manager.delete_project, download_manager.base_dir, project_id
+    )
+    if not removed:
+        raise HTTPException(status_code=404, detail="Stem project not found.")
+    return {"deleted": True}
+
+
+@app.post("/api/stems/separate", response_model=StemJobStatus)
+async def stems_separate_endpoint(payload: StemSeparateRequest) -> StemJobStatus:
+    """Queue stem separation for an installed library track or media URL."""
+    try:
+        return stem_manager.enqueue_separation(
+            download_manager.base_dir, payload, download_manager
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/stems/jobs/{job_id}", response_model=StemJobStatus)
+async def stems_job_status_endpoint(job_id: str) -> StemJobStatus:
+    """Poll progress and result for a stem separation job."""
+    job = stem_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Stem separation job not found.")
+    return job
+
+
+@app.post("/api/stems/export", response_model=StemExportResponse)
+async def stems_export_endpoint(payload: StemExportRequest) -> StemExportResponse:
+    """Bounce a custom weighted stem mix to WAV, FLAC, or MP3."""
+    try:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None, stem_manager.export_mix, download_manager.base_dir, payload
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/stems/audio")
+async def stems_audio_endpoint(path: str) -> FileResponse:
+    """Stream a separated stem or exported mix safely from inside the active library."""
+    try:
+        resolved = _safe_resolve_inside(download_manager.base_dir, path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not resolved.exists() or not resolved.is_file():
+        raise HTTPException(status_code=404, detail="Stem audio file not found.")
+    if resolved.suffix.lower() not in AUDIO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported audio file type.")
+    return FileResponse(path=str(resolved), headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/settings", response_model=UserSettings)

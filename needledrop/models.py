@@ -320,6 +320,7 @@ class LibraryTrackItem(BaseModel):
     year: Optional[int] = None
     format: str = ""
     file_size_bytes: int = 0
+    duration_sec: Optional[float] = None
 
 
 class FolderRule(BaseModel):
@@ -503,5 +504,83 @@ class DeleteFolderRequest(BaseModel):
     """Request payload to delete an empty subfolder inside the active library."""
 
     folder: str = Field(..., min_length=1)
+
+
+class StemEngineStatus(BaseModel):
+    """Availability and install state for Stem Studio engines."""
+
+    fast_dsp_available: bool = False
+    ai_engine_installed: bool = False
+    ai_engine_download_gb: float = 2.0
+    accelerator: Literal["cuda", "mps", "cpu"] = "cpu"
+    install_status: Literal["idle", "installing", "installed", "error"] = "idle"
+    install_message: str = ""
+    models: list[str] = Field(default_factory=lambda: ["htdemucs", "htdemucs_6s"])
+
+
+class StemSeparateRequest(BaseModel):
+    """Request payload to split a library track or media URL into stems."""
+
+    rel_path: Optional[str] = None
+    url: Optional[str] = None
+    engine: Literal["auto", "demucs", "fast_dsp"] = "auto"
+    stem_count: Literal[4, 6] = 4
+    output_format: Literal["wav", "flac", "mp3"] = "wav"
+
+
+class StemFileInfo(BaseModel):
+    """Metadata for a single separated stem file."""
+
+    name: str
+    label: str
+    rel_path: str
+    file_size_bytes: int = 0
+    duration_sec: Optional[float] = None
+
+
+class StemProject(BaseModel):
+    """Persisted stem separation project saved inside <library>/Stems/."""
+
+    id: str
+    title: str
+    artist: str = ""
+    source_rel_path: Optional[str] = None
+    engine_used: str
+    stem_count: int = 4
+    output_format: str = "wav"
+    folder_rel_path: str
+    created_at: str = ""
+    stems: list[StemFileInfo] = Field(default_factory=list)
+
+
+class StemJobStatus(BaseModel):
+    """Live status snapshot for a background stem separation job."""
+
+    job_id: str
+    status: Literal["queued", "downloading", "separating", "completed", "error"] = "queued"
+    progress: int = Field(default=0, ge=0, le=100)
+    stage_label: str = ""
+    engine_used: str = ""
+    project: Optional[StemProject] = None
+    error: Optional[str] = None
+
+
+class StemExportRequest(BaseModel):
+    """Request payload to bounce a custom stem mix to WAV, FLAC, or MP3."""
+
+    project_id: str = Field(..., min_length=1)
+    gains: dict[str, float] = Field(default_factory=dict)
+    preset_name: str = "Custom Mix"
+    output_format: Literal["wav", "flac", "mp3"] = "wav"
+
+
+class StemExportResponse(BaseModel):
+    """Result returned after exporting a custom stem mix."""
+
+    rel_path: str
+    filename: str
+    file_size_bytes: int = 0
+    output_format: str = "wav"
+
 
 
