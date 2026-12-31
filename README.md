@@ -37,7 +37,7 @@ No Python install. No terminal commands. No hunting down FFmpeg. **Everything is
 | **Linux (x64)** | [NeedleDrop-Linux-x64.tar.gz](https://github.com/MrRykon/needledrop/releases/latest/download/NeedleDrop-Linux-x64.tar.gz) | Python runtime, `spotDL`, `yt-dlp`, `Mutagen`, `FFmpeg`, `.desktop` entry & `install.sh` |
 | **SHA-256 Checksums** | [SHA256SUMS.txt](https://github.com/MrRykon/needledrop/releases/latest/download/SHA256SUMS.txt) | Official build checksums + GitHub Build Provenance Attestation |
 
-> [Browse all releases & release notes](https://github.com/MrRykon/needledrop/releases/latest) · Push a version tag (`git tag v0.5.0 && git push origin v0.5.0`) or trigger the **Release Desktop App** GitHub Action to build, smoke-test, attest, and publish all installers automatically in CI.
+> [Browse all releases & release notes](https://github.com/MrRykon/needledrop/releases/latest) · Push a version tag (`git tag v0.5.1 && git push origin v0.5.1`) or trigger the **Release Desktop App** GitHub Action to build, smoke-test, attest, and publish all installers automatically in CI.
 
 ---
 
@@ -108,6 +108,7 @@ No Python install. No terminal commands. No hunting down FFmpeg. **Everything is
 ## Features
 
 - **Real Desktop App Window** — Built on `pywebview` with native OS folder picker, file manager reveal, **Open Folder** on finished downloads, custom vinyl-and-vermilion icon, and zero console window.
+- **Smart In-Place Updates & Complete Uninstallation** — Installing a newer version into the same folder automatically detects the existing version, explains that it will update in place (preserving settings, history, rules, and music), removes stale runtime files, and switches the wizard to **Update**. Uninstalling removes all NeedleDrop binaries, shortcuts, registry entries, settings, credentials, caches, logs, temp folders, and optional `stems_venv` — without ever deleting your downloaded music files.
 - **Music Player & 2000s Light-Show Visualizer** — Dedicated **Music Player** tab (`4`) that reads your installed music library and drives 4 classic audio-reactive color/light presets (**Alchemy**, **Battery**, **Bars & Peaks**, and **Ambience**) with **Auto-Cycle**, **Fullscreen** (`F`), preset cycling (`V`), **Live Synced Lyrics** overlay, and instant **Demo Light Show**.
 - **5-Band Real-Time Graphic Equalizer & Sleep Timer** — Native Web Audio `BiquadFilterNode` EQ (`60 Hz`, `230 Hz`, `910 Hz`, `3.6 kHz`, `14 kHz`) with 6 persisted presets (**Flat**, **Bass Boost**, **Vocal**, **Electronic**, **Acoustic**, **Late Night**), plus a **Sleep Timer** (`Off`, `15m`, `30m`, `60m`) with smooth 5-second linear fade-out.
 - **Stem Studio (Karaoke, Acapella & Multi-Stem Export)** — Dedicated **Stem Studio** tab (`5`) inspired by [`danielravina/stemkit`](https://github.com/danielravina/stemkit) (MIT). Split any installed library track or YouTube/Spotify URL into **4 or 6 stems** (`Vocals`, `Drums`, `Bass`, `Guitar`, `Piano`, `Other`) with sample-synchronized DAW playback (Mute, Solo, per-stem faders, **All / Karaoke / Acapella / Drums + Bass** presets) and **WAV / FLAC / MP3** mix export.
@@ -222,8 +223,8 @@ NeedleDrop's binaries are built directly from public source on GitHub Actions, i
   - **macOS / Linux:** `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` or `sha256sum -c SHA256SUMS.txt --ignore-missing`
   - **GitHub Attestation:** `gh attestation verify NeedleDrop-Setup-Windows-x64.exe -R MrRykon/needledrop`
 - **Windows SmartScreen ("Windows protected your PC"):** Independent open-source apps without a paid Authenticode code-signing certificate lack SmartScreen reputation at first. If SmartScreen appears on the `.exe` installer, click **More info → Run anyway** (after verifying the hash), or download **`NeedleDrop-Portable-Windows-x64.zip`**, unzip it, and run `NeedleDrop.exe` directly. *(For signed builds, add `WINDOWS_CERT_PFX_BASE64` and `WINDOWS_CERT_PASSWORD` repository secrets — the release workflow signs both binaries automatically.)*
-- **macOS Gatekeeper:** Bundles are ad-hoc signed so Apple Silicon won't report the app as "damaged." On first launch, right-click `NeedleDrop.app` → **Open** (or run `xattr -cr /Applications/NeedleDrop.app` after verifying `SHA256SUMS.txt`). *(Optional signing: set `MACOS_SIGN_IDENTITY` secret.)*
-- **Linux:** Extract `NeedleDrop-Linux-x64.tar.gz` and run `./NeedleDrop/install.sh` (zero `sudo`) to register the desktop launcher and icon.
+- **macOS Gatekeeper:** Bundles are ad-hoc signed so Apple Silicon won't report the app as "damaged." On first launch, right-click `NeedleDrop.app` → **Open** (or run `xattr -cr /Applications/NeedleDrop.app` after verifying `SHA256SUMS.txt`). To uninstall completely (keeping your music), run `Uninstall NeedleDrop.command` inside the DMG. *(Optional signing: set `MACOS_SIGN_IDENTITY` secret.)*
+- **Linux:** Extract `NeedleDrop-Linux-x64.tar.gz` and run `./NeedleDrop/install.sh` (zero `sudo`) — it installs to `~/.local/share/NeedleDrop`, detects and upgrades existing versions in place, and registers the desktop launcher and icon. To uninstall completely (keeping your music), run `~/.local/share/NeedleDrop/uninstall.sh`.
 
 ---
 
@@ -295,7 +296,7 @@ python -m needledrop --open
 ### Run Tests (100% Offline in CI)
 
 ```bash
-uv run pytest -v -m "not live" --record-mode=none --block-network --allowed-hosts=127.0.0.1 tests/test_needledrop.py tests/test_providers_architecture.py tests/test_picard_and_security.py tests/test_library_folders.py tests/test_stems.py tests/utils/test_deno.py
+uv run pytest -v -m "not live" --record-mode=none --block-network --allowed-hosts=127.0.0.1 tests/test_needledrop.py tests/test_providers_architecture.py tests/test_picard_and_security.py tests/test_library_folders.py tests/test_stems.py tests/test_packaging_installer.py tests/utils/test_deno.py
 ```
 
 ### Upstream `spotdl` CLI
@@ -314,7 +315,7 @@ spotdl download https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT --format f
 needledrop/
 ├── needledrop/                 # Backend, library, stems, providers, metadata, pipeline, config, desktop & API
 │   ├── __main__.py             # Unified CLI (serve, inspect, download, tag, convert-playlist, providers, config)
-│   ├── desktop.py              # Native pywebview app, Windows AppUserModelID, BMP icon, log & --smoke-test
+│   ├── desktop.py              # Native pywebview app, Windows AppUserModelID & mutex, BMP icon, log & --smoke-test
 │   ├── downloader.py           # Pause/resume, parallel high-quality downloader, cover cache, tagger & cache cleaner
 │   ├── library.py              # Manage Folders scanner (bounded tag cache), move/duplicate playlists, rules & dup scan
 │   ├── stems.py                # Stem Studio engine (bundled FFmpeg Fast DSP + optional ~2 GB Demucs AI) & mix export
@@ -333,12 +334,12 @@ needledrop/
 ├── packaging/
 │   ├── generate_brand_assets.py # 4x AA icon, BMP ICO & installer bitmap generator
 │   ├── icons/                  # needledrop.png & 7-size BMP-encoded needledrop.ico
-│   ├── windows/                # Inno Setup 6 script, PE version_info.txt & branded bitmaps
-│   ├── macos/build_dmg.sh      # macOS codesigned .dmg packager
-│   ├── linux/build_appimage.sh # Linux portable bundle, install.sh & AppImage packager
+│   ├── windows/                # Inno Setup 6 (upgrade detection & clean uninstall), version_info.txt & bitmaps
+│   ├── macos/build_dmg.sh      # macOS codesigned .dmg packager + Uninstall NeedleDrop.command
+│   ├── linux/build_appimage.sh # Linux bundle, smart upgrade install.sh, clean uninstall.sh & AppImage packager
 │   └── needledrop.spec         # Hardened PyInstaller spec (AV-cleaned, upx=False, all runtime data bundled)
 ├── .github/workflows/
-│   ├── release-app.yml         # CI matrix building, smoke-testing, signing (optional), attesting & publishing installers
+│   ├── release-app.yml         # CI matrix building, smoke-testing, Windows install/upgrade/uninstall test & release
 │   ├── standard-checks.yml     # Code style & typing checks
 │   └── tests.yml               # Cross-platform pytest suite
 ├── spotdl/                     # Upstream spotDL engine (MIT)
@@ -347,7 +348,8 @@ needledrop/
     ├── test_providers_architecture.py
     ├── test_picard_and_security.py
     ├── test_library_folders.py
-    └── test_stems.py
+    ├── test_stems.py
+    └── test_packaging_installer.py
 ```
 
 ---

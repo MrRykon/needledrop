@@ -59,6 +59,22 @@ def _configure_desktop_logging() -> Path:
     return log_file
 
 
+_WIN_APP_MUTEX: Any = None
+
+
+def _acquire_windows_app_mutex() -> None:
+    """Create a named mutex on Windows so the installer/uninstaller can detect running instances."""
+    global _WIN_APP_MUTEX
+    if sys.platform != "win32":
+        return
+    try:
+        _WIN_APP_MUTEX = ctypes.windll.kernel32.CreateMutexW(  # type: ignore[attr-defined]
+            None, False, "NeedleDropStudioAppMutex"
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not create Windows app mutex: %s", exc)
+
+
 def _set_windows_app_id() -> None:
     """Set explicit AppUserModelID so the Windows taskbar displays NeedleDrop's icon."""
     if sys.platform != "win32":
@@ -312,6 +328,7 @@ def main() -> None:
         sys.exit(_run_smoke_test())
 
     _set_windows_app_id()
+    _acquire_windows_app_mutex()
     port = _find_free_port()
     url = f"http://127.0.0.1:{port}/"
     _, error_box = _start_backend(port)

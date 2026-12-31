@@ -63,6 +63,67 @@ jobs:
             choco install innosetup --yes --no-progress
           }
           & $iscc packaging\windows\needledrop.iss
+      - name: Test Windows installer (install, in-place upgrade & full clean uninstall)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = (Resolve-Path "dist\installer\NeedleDrop-Setup-Windows-x64.exe").Path
+          $installDir = Join-Path $env:RUNNER_TEMP "nd-ci-install"
+          $musicDir = Join-Path $env:RUNNER_TEMP "nd-ci-music"
+          $localApp = Join-Path $env:LOCALAPPDATA "needledrop"
+          $legacyDir = Join-Path $env:USERPROFILE ".needledrop"
+          $tempStem = Join-Path $env:TEMP "nd_stems_ci_check"
+          $regKey = "HKCU:\Software\MrRykon\NeedleDrop"
+
+          New-Item -ItemType Directory -Force -Path $musicDir | Out-Null
+          $keepSong = Join-Path $musicDir "keep_me.flac"
+          Set-Content -Path $keepSong -Value "user-music"
+
+          # 1. Fresh install
+          $p1 = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$installDir" -Wait -PassThru
+          if ($p1.ExitCode -ne 0) { throw "Fresh install failed with exit code $($p1.ExitCode)" }
+          foreach ($req in @("NeedleDrop.exe", "_internal", "unins000.exe")) {
+            if (-not (Test-Path (Join-Path $installDir $req))) { throw "Missing installed item: $req" }
+          }
+          $regVer = (Get-ItemProperty -Path $regKey -Name "Version").Version
+          if ($regVer -ne "0.5.1") { throw "Expected registry Version 0.5.1, got $regVer" }
+
+          # 2. Seed stale old runtime file + user data + legacy metadata + temp scratch
+          $staleFile = Join-Path $installDir "_internal\stale_old_version.tmp"
+          Set-Content -Path $staleFile -Value "stale"
+          New-Item -ItemType Directory -Force -Path $localApp, $legacyDir, $tempStem | Out-Null
+          $settingsFile = Join-Path $localApp "settings.json"
+          Set-Content -Path $settingsFile -Value '{"theme":"dark"}'
+          $legacySettings = Join-Path $legacyDir "settings.json"
+          Set-Content -Path $legacySettings -Value '{"legacy":true}'
+          Set-Content -Path (Join-Path $tempStem "a.tmp") -Value "scratch"
+
+          # 3. In-place upgrade / reinstall into same directory
+          $p2 = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$installDir" -Wait -PassThru
+          if ($p2.ExitCode -ne 0) { throw "Upgrade/reinstall failed with exit code $($p2.ExitCode)" }
+          if (Test-Path $staleFile) { throw "Stale runtime file survived in-place upgrade: $staleFile" }
+          if (-not (Test-Path $settingsFile)) { throw "User settings were lost during in-place upgrade" }
+          if (-not (Test-Path $keepSong)) { throw "User music was lost during in-place upgrade" }
+
+          # 4. Full clean uninstall
+          $unins = Join-Path $installDir "unins000.exe"
+          $p3 = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+          if ($p3.ExitCode -ne 0) { throw "Uninstall failed with exit code $($p3.ExitCode)" }
+
+          $deadline = (Get-Date).AddSeconds(30)
+          while (((Test-Path $installDir) -or (Test-Path $localApp)) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+          }
+
+          if (Test-Path $installDir) { throw "Install directory still exists after uninstall: $installDir" }
+          if (Test-Path $localApp) { throw "LocalAppData needleDrop directory still exists: $localApp" }
+          if (Test-Path $legacySettings) { throw "Legacy .needledrop/settings.json still exists" }
+          if (Test-Path $tempStem) { throw "Temp nd_stems_ci_check directory still exists" }
+          if (Test-Path $regKey) { throw "Registry key still exists after uninstall: $regKey" }
+          if (-not (Test-Path $keepSong)) { throw "User music file was deleted during uninstall!" }
+
+          Remove-Item -Recurse -Force $musicDir -ErrorAction SilentlyContinue
+          Write-Host "WINDOWS_INSTALL_UPGRADE_UNINSTALL_OK"
       - name: Sign Windows installer (optional, when certificate secrets are configured)
         shell: pwsh
         env:
